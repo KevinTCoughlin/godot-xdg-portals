@@ -39,6 +39,36 @@ polkit refuses them on the first registration too. And after a `SIGKILL`, the
 new daemon takes the already-changed governor and split-lock values as the
 originals, so releasing does not put them back; after a clean restart it does.
 
+## 2026-11-28 — the same machine, inside a Flatpak (row 13)
+
+| Environment | Evidence | Result |
+| --- | --- | --- |
+| The Fedora 46 GNOME session above | Same portal, backend and `gamemoded` versions | Real desktop session |
+| Flatpak | A local app built with `flatpak build-init` / `build-finish` on `org.freedesktop.Platform//25.08`, with **no** permissions in its metadata (no `--socket`, no `--talk-name`; the portal is reachable by default). That is stricter than the row asks. | — |
+| Godot | 4.7.2.stable (the Flathub build's engine binary); editor library built in `org.freedesktop.Sdk//25.08` from `main` at `ad42893` | — |
+| Method | The same headless script as above, started with `flatpak run`. | — |
+
+| # | Result | Evidence |
+| --- | --- | --- |
+| 1 | **Passed** | `native` backend; the same five capabilities and versions as outside the sandbox. |
+| 2 | **Failed in the portal, reported honestly** | Every GameMode call returned an error from `xdg-desktop-portal` 1.22.1: "Could not get pidns: PIDFD_GET_PID_NAMESPACE ioctl failed: Inappropriate ioctl for device" (kernel 7.4.0-rc4). Query → `UNKNOWN`, request → `false`, each with a `portal_error`. A plain `gdbus` call to `org.freedesktop.portal.GameMode.QueryStatus` from the same sandbox fails the same way, and the call works from the host, so this is not the addon. |
+| 3 | **Passed** | With `gamemoded` stopped and masked: request `false`. Not distinguishable from row 2 here. |
+| 4 | **Partly passed** | Completed with `success`; an `org.gnome.SessionManager` inhibitor appeared and `IsInhibited(8)` turned `true`. Blank timeout not waited out. |
+| 5 | **Partly passed** | `close_request()` returned `true`; the inhibitor disappeared. |
+| 6 | **Passed** | `false` → `power_saver_changed(true)` and `true` → `power_saver_changed(false)` and `false`, following the host's profile. |
+| 7 | **Partly passed** | `open_uri("https://godotengine.org")` completed with `success`. Nobody confirmed the browser tab. |
+| 8 | Not run | Needs a human. |
+| 9 | **Passed** | `file:///etc/passwd` rejected locally, no portal traffic. |
+| 10 | **Partly passed** | `https` → `true`, nonsense scheme → `false`. |
+| 11, 12 | **Partly passed** | `add_notification()` and `remove_notification()` returned `true` and reached the portal. Nobody clicked or watched. |
+| 14 | **Passed** | Quit while holding an inhibition; the inhibitor was gone afterwards. |
+| 16 | Not testable; the limitation is confirmed | No hold could be taken (row 2). With `gamemoded` running, `NameHasOwner("com.feralinteractive.GameMode")` is `true` on the host and `false` in this sandbox, so the daemon watch cannot fire there. With `--socket=session-bus` added, as row 13 is worded, the sandbox does see the name. |
+
+Rows 4 and 5 could not be finished on this machine on this day, in or out of the
+sandbox: with no inhibitor held at all, the session sat idle for more than nine
+minutes (idle delay 300 s, presence `idle`) and the display stayed on and
+unlocked, so there was no blanking to prevent.
+
 ## 2026-10-04 — Fedora 44 GNOME (x86-64), release 0.2.0
 
 | Environment | Evidence | Result |
@@ -83,4 +113,4 @@ portal exercises tier 2 only. No real-desktop result is inferred from that run.
 | GNOME Linux | 1–12, 14–16 | Partial: 1, 2, 3, 6, 9, 14, 16 passed; 15 passed for the addon, with #53 open; 4, 5, 7, 10, 11, 12 partly; 8 not run | Claude Code (headless) / 2026-11-28 / above |
 | KDE Plasma Linux | 1–12, 14–16 | Not run | — |
 | wlroots compositor Linux | 1–12, 14–16 | Not run | — |
-| Flatpak on a real desktop | 13 | Not run | — |
+| Flatpak on a real desktop | 13 | Partial (GNOME only): 1, 3, 6, 9, 14 passed; 4, 5, 7, 10, 11, 12 partly; 2 failed in the portal (pid namespace error, not the addon); 8 not run | Claude Code (headless) / 2026-11-28 / above |

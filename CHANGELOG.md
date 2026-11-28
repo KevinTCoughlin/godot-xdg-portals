@@ -97,8 +97,9 @@ Before 1.0 the public API may change in a minor release.
 - **A granted inhibition is reported when the portal drops it.** If the
   portal service exits or is replaced after `inhibit()` succeeded, the same
   handle completes again with `Response.OTHER` and a `portal_error`. The
-  inhibition died with that portal instance; the handle used to stay looking
-  live, and the screen could blank during a cutscene with nothing emitted.
+  handle is dead; it used to stay looking live with nothing emitted. Whether
+  the session still holds the inhibition depends on the portal's backend: on
+  GNOME it does, until `xdg-desktop-portal-gtk` or the session ends (#53).
   Capabilities are re-read when the new instance appears, so
   `refresh_capabilities()` is no longer required to notice a restart.
   GameMode is left as gamemoded holds it: a restart does not drop that
