@@ -137,9 +137,16 @@ answer arrives on `request_completed`. The inhibition stays in effect until the
 handle is closed with `close_request()` (which calls
 `org.freedesktop.portal.Request.Close`), the application exits, or the portal
 service exits or is replaced. That last case emits `request_completed` again
-for the same handle with `Response.OTHER` (and a `portal_error`): the
-inhibition died with that portal instance, and the handle is dead —
-`close_request()` is not needed and would fail.
+for the same handle with `Response.OTHER` (and a `portal_error`): the handle
+is dead — `close_request()` is not needed and would fail. Do not assume the
+session dropped the inhibition. The portal's backend holds it, not the
+service that restarted, and a backend that keeps running can keep it: on
+GNOME, `xdg-desktop-portal-gtk` releases an inhibition only when the request
+is closed, so one that lost its handle this way stays until that backend or
+the session ends
+([#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)).
+Calling `inhibit()` again there adds a second inhibition; it does not replace
+the first.
 The returned handle remains the identifier in `request_completed` and
 `close_request()` even if the portal returns a different internal object path.
 

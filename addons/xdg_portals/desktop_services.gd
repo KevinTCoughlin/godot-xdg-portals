@@ -362,8 +362,10 @@ func release_game_mode(pid: int = 0) -> bool:
 ## string when the request could not be started. The inhibition stays active
 ## until the handle is closed, the application exits, or the portal service
 ## exits or is replaced. That last case emits [signal request_completed] again
-## for the same handle with [enum Response] [code]OTHER[/code]: the inhibition
-## is no longer held, and the handle is dead.
+## for the same handle with [enum Response] [code]OTHER[/code]: the handle is
+## dead and cannot be closed. The session may still hold the inhibition. The
+## portal's backend owns it, and on GNOME it stays until that backend or the
+## session ends, so calling this again there adds a second one.
 func inhibit(flags: int, reason: String, parent_window: String = "") -> String:
 	if not has_capability(Capability.INHIBIT):
 		return ""

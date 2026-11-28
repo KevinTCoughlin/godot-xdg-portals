@@ -83,7 +83,9 @@ This table reflects the interfaces the addon uses, not the full portal surface.
 Because everything is discovered at runtime, a desktop that gains or loses an
 implementation needs no change here. The native backend notices a restart by
 itself: requests the old instance never answered, and inhibitions it had
-already granted, complete with `Response.OTHER`; signal subscriptions follow
+already granted, complete with `Response.OTHER` (the handle is dead; on GNOME
+the session inhibitor itself stays, see
+[#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)); signal subscriptions follow
 the new instance; the power-saver state is re-read; and the facade refreshes
 capabilities when the new instance appears, and drops them while the name is
 unowned so calls do not block on it. `refresh_capabilities()` still
