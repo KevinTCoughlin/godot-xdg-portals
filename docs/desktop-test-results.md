@@ -6,6 +6,39 @@ and include the distribution, desktop and portal versions, Godot version,
 Flatpak runtime when applicable, and the result of each check. `Not run` is
 distinct from a failed check.
 
+## 2026-11-28 — Fedora 46 Rawhide GNOME (x86-64), `main` at `ad42893`
+
+| Environment | Evidence | Result |
+| --- | --- | --- |
+| Fedora Linux 46 (Rawhide) Workstation, GNOME Shell 51.1, Wayland, x86-64 laptop | `XDG_CURRENT_DESKTOP=GNOME`; xdg-desktop-portal 1.22.1, xdg-desktop-portal-gnome 51.0, xdg-desktop-portal-gtk 1.15.3; gamemode 1.8.2; dbus-broker 37 | Real desktop session |
+| Godot | 4.7.2.stable (Fedora package), editor library built from `main` at `ad42893` | — |
+| Method | Headless script driving the project's `DesktopServices` autoload against the real session portal, not the demo's buttons. A browser tab was opened and a notification was posted and withdrawn; nobody was at the screen to look at or click either. | — |
+
+| # | Result | Evidence |
+| --- | --- | --- |
+| 1 | **Passed (GNOME only)** | `native` backend; all five capabilities; versions GameMode 4, Inhibit 3, PowerProfileMonitor 1, OpenURI 5, Notification 1. KDE and wlroots not run. |
+| 2 | **Passed** | `NOT_REGISTERED` → request `true` → `REGISTERED` → release `true` → `NOT_REGISTERED`. |
+| 3 | **Passed** | With `gamemoded` stopped and its unit masked for the run: request `false`, query `UNKNOWN`, answered in about 1.3 s. |
+| 4 | **Partly passed** | Inhibit idle + suspend completed with `success`; a new `org.gnome.SessionManager` inhibitor with flags 12 appeared and `IsInhibited(8)` turned `true`. Waiting out the blank timeout was not done. |
+| 5 | **Partly passed** | `close_request()` returned `true`, the inhibitor disappeared and `IsInhibited(8)` turned `false`. Blanking was not watched. |
+| 6 | **Passed** | Read `false`; switching the profile to power-saver emitted `power_saver_changed(true)` and the read returned `true`; switching back emitted `power_saver_changed(false)` and the read returned `false`. |
+| 7 | **Partly passed** | `open_uri("https://godotengine.org")` completed with `success`. Nobody confirmed the browser tab. |
+| 8 | Not run | Needs a human to dismiss the chooser. |
+| 9 | **Passed** | `file:///etc/passwd` rejected locally: no handle, `portal_error` "The file: scheme is not allowed.", and no portal traffic on the bus. |
+| 10 | **Partly passed** | `https` → `true`, nonsense scheme → `false` on OpenURI v5. No pre-1.16 portal available for the `null` case. |
+| 11 | **Partly passed** | `add_notification()` returned `true` and `AddNotification` reached the portal. Nobody clicked it, so `notification_action_invoked` was not seen. |
+| 12 | **Partly passed** | `remove_notification()` returned `true` and `RemoveNotification` reached the portal. Nobody watched it disappear. |
+| 13 | Not run | No Flatpak build. |
+| 14 | **Passed** | Process quit while holding an idle inhibition; its inhibitor was gone afterwards and `IsInhibited(8)` was `false`. |
+| 15 | **Passed for the addon; the session inhibitor stays (#53)** | `systemctl --user restart xdg-desktop-portal` with an inhibition granted and GameMode requested. No crash. Capabilities dropped and were back about 36 ms later. The inhibition completed again with `other`, with a `portal_error`. GameMode still `registered`. Power-saver changes were still reported, and a new inhibit and close worked on the new instance. The old `org.gnome.SessionManager` inhibitor stayed after the restart and after the game exited, until `xdg-desktop-portal-gtk` was restarted. A request pending across the restart was not tried. |
+| 16 | **Passed** | `gamemoded` restarted three times with a hold taken (`systemctl --user restart` twice; `kill -KILL`, a 5 s gap, then `systemctl --user start`). Each time the facade called `RegisterGame` again for the same pid, `gamemoded -s<pid>` said registered, and the governor (`performance`), `kernel.split_lock_mitigate` (0) and the screensaver inhibitor were in place. During the gap the facade made no bus call and did not start the daemon. With the hold released first, a restart registered nothing. Flatpak not run. |
+
+Two things seen in row 16 that are `gamemoded`'s, not the addon's. The governor
+and split-lock changes need the user to be in the `gamemode` group; without it
+polkit refuses them on the first registration too. And after a `SIGKILL`, the
+new daemon takes the already-changed governor and split-lock values as the
+originals, so releasing does not put them back; after a clean restart it does.
+
 ## 2026-10-04 — Fedora 44 GNOME (x86-64), release 0.2.0
 
 | Environment | Evidence | Result |
@@ -47,7 +80,7 @@ portal exercises tier 2 only. No real-desktop result is inferred from that run.
 
 | Environment | Checks | Status | Tester / date / evidence |
 | --- | --- | --- | --- |
-| GNOME Linux | 1–12, 14–15 | Partial: 1, 2, 9, 14 passed; 4, 5, 6, 10 partly; rest not run | Claude Code (headless) / 2026-10-04 / above |
-| KDE Plasma Linux | 1–12, 14–15 | Not run | — |
-| wlroots compositor Linux | 1–12, 14–15 | Not run | — |
+| GNOME Linux | 1–12, 14–16 | Partial: 1, 2, 3, 6, 9, 14, 16 passed; 15 passed for the addon, with #53 open; 4, 5, 7, 10, 11, 12 partly; 8 not run | Claude Code (headless) / 2026-11-28 / above |
+| KDE Plasma Linux | 1–12, 14–16 | Not run | — |
+| wlroots compositor Linux | 1–12, 14–16 | Not run | — |
 | Flatpak on a real desktop | 13 | Not run | — |
