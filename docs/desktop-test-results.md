@@ -51,7 +51,7 @@ originals, so releasing does not put them back; after a clean restart it does.
 | # | Result | Evidence |
 | --- | --- | --- |
 | 1 | **Passed** | `native` backend; the same five capabilities and versions as outside the sandbox. |
-| 2 | **Failed in the portal, reported honestly** | Every GameMode call returned an error from `xdg-desktop-portal` 1.22.1: "Could not get pidns: PIDFD_GET_PID_NAMESPACE ioctl failed: Inappropriate ioctl for device" (kernel 7.4.0-rc4). Query → `UNKNOWN`, request → `false`, each with a `portal_error`. A plain `gdbus` call to `org.freedesktop.portal.GameMode.QueryStatus` from the same sandbox fails the same way, and the call works from the host, so this is not the addon. |
+| 2 | **Failed in the portal, reported honestly** | Every GameMode call returned an error from `xdg-desktop-portal` 1.22.1: "Could not get pidns: PIDFD_GET_PID_NAMESPACE ioctl failed: Inappropriate ioctl for device" (kernel 7.4.0-rc4). Query → `UNKNOWN`, request → `false`, each with a `portal_error`. A plain `gdbus` call to `org.freedesktop.portal.GameMode.QueryStatus` from the same sandbox fails the same way, and the call works from the host, so this is not the addon. It is not the kernel either: it is [flatpak/xdg-desktop-portal#2169](https://github.com/flatpak/xdg-desktop-portal/issues/2169), present in 1.21 to 1.22.1 and fixed on `main` by #2176, which no release carries yet. |
 | 3 | **Passed** | With `gamemoded` stopped and masked: request `false`. Not distinguishable from row 2 here. |
 | 4 | **Partly passed** | Completed with `success`; an `org.gnome.SessionManager` inhibitor appeared and `IsInhibited(8)` turned `true`. Blank timeout not waited out. |
 | 5 | **Partly passed** | `close_request()` returned `true`; the inhibitor disappeared. |
@@ -113,4 +113,4 @@ portal exercises tier 2 only. No real-desktop result is inferred from that run.
 | GNOME Linux | 1–12, 14–16 | Partial: 1, 2, 3, 6, 9, 14, 16 passed; 15 passed for the addon, with #53 open; 4, 5, 7, 10, 11, 12 partly; 8 not run | Claude Code (headless) / 2026-11-28 / above |
 | KDE Plasma Linux | 1–12, 14–16 | Not run | — |
 | wlroots compositor Linux | 1–12, 14–16 | Not run | — |
-| Flatpak on a real desktop | 13 | Partial (GNOME only): 1, 3, 6, 9, 14 passed; 4, 5, 7, 10, 11, 12 partly; 2 failed in the portal (pid namespace error, not the addon); 8 not run | Claude Code (headless) / 2026-11-28 / above |
+| Flatpak on a real desktop | 13 | Partial (GNOME only): 1, 3, 6, 9, 14 passed; 4, 5, 7, 10, 11, 12 partly; 2 failed in the portal (flatpak/xdg-desktop-portal#2169, not the addon); 8 not run | Claude Code (headless) / 2026-11-28 / above |

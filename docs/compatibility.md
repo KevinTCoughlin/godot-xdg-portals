@@ -114,6 +114,18 @@ Deliberately **not** required, and not to be added on this addon's behalf:
   registration to the host; the sandbox never speaks to `gamemoded` directly.
 - `--socket=system-bus` — nothing here touches the system bus.
 
+**GameMode fails inside a Flatpak on `xdg-desktop-portal` 1.21 to 1.22.1.**
+Those versions cannot map a sandboxed process to its host pid
+([flatpak/xdg-desktop-portal#2169](https://github.com/flatpak/xdg-desktop-portal/issues/2169)),
+so every GameMode call from a Flatpak returns an error: `request_game_mode()`
+returns `false`, `query_game_mode()` reports unknown, and `portal_error`
+carries "Could not get pidns: PIDFD_GET_PID_NAMESPACE ioctl failed". The same
+calls work outside a sandbox. The fix
+([#2176](https://github.com/flatpak/xdg-desktop-portal/pull/2176)) was merged
+on 2026-10-20 and is in no release as of 2026-11-28. Nothing in the addon or
+the manifest works around it; treat GameMode as unavailable there, which is
+what the facade reports.
+
 ## Architecture and packaging notes
 
 The `.gdextension` descriptor lists the `editor` entries before the `debug`
