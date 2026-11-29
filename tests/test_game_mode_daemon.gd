@@ -82,3 +82,25 @@ func test_exit_after_the_daemon_went_away_does_not_unregister() -> void:
 	mock.emit_game_mode_daemon_presence(false)
 	portal._exit_tree()
 	assert_eq(mock.calls_to("game_mode_unregister").size(), 0, "gamemoded already dropped the pid")
+
+
+func test_portal_restart_while_the_daemon_is_gone_waits_for_the_daemon() -> void:
+	assert_true(portal.request_game_mode(4242))
+	mock.emit_game_mode_daemon_presence(false)
+	mock.emit_portal_presence(false)
+	mock.clear_calls()
+	mock.next_game_mode_result = -1
+	var errors := capture(portal, "portal_error")
+	mock.emit_portal_presence(true)
+	assert_eq(
+		mock.calls_to("game_mode_register").size(),
+		0,
+		"no daemon has appeared, so RegisterGame would fail or start one"
+	)
+	assert_eq(errors.size(), 0, "nothing was lost to report")
+	mock.next_game_mode_result = 0
+	mock.emit_game_mode_daemon_presence(true)
+	var registrations := mock.calls_to("game_mode_register")
+	assert_eq(registrations.size(), 1, "the hold goes to the daemon once it is back")
+	if registrations.size() == 1:
+		assert_eq(registrations[0]["args"][0], 4242, "for the pid that was held")
