@@ -58,7 +58,10 @@ Before 1.0 the public API may change in a minor release.
   and the game ran without GameMode until it exited. The native backend now
   watches the daemon's bus name, and the facade registers each hold with the
   new instance (once the portal is reachable). A hold released while the
-  daemon was away is released locally and not registered again. Inside a
+  daemon was away is released locally and not registered again. A portal
+  restart while the daemon is still away does not register early, which
+  failed (dropping the hold with a misleading error) or started a daemon the
+  user had stopped; the hold waits for the daemon to come back. Inside a
   Flatpak the daemon's name is not visible, so nothing changes there.
 - **A power-saver read no longer overwrites a newer change signal.** The
   startup read was applied after it returned, so a `PropertiesChanged` that

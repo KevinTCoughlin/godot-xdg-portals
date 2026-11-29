@@ -136,6 +136,11 @@ var _game_mode_pids: Dictionary = {}
 ## dropped when it went away. They are registered again when a daemon is back
 ## and the portal can be reached, unless they are released first.
 var _game_mode_lost_pids: Dictionary = {}
+## False after the backend reports [code]gamemoded[/code] gone, until it reports
+## a new instance. Lost holds wait for that instance: registering them earlier
+## would fail, or start a daemon the user stopped. Backends that never emit
+## [signal DesktopServicesBackend.game_mode_daemon_presence_changed] leave this true.
+var _game_mode_daemon_present: bool = true
 ## Set when [method _exit_tree] drops the backend. [method _ready] runs only
 ## once, so a later [method _enter_tree] (plugin reload, reparent) selects again.
 var _restore_on_enter: bool = false
@@ -198,6 +203,7 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 	# The replacement has not reported a disappearance. Release above still
 	# saw the previous backend's flag.
 	_portal_name_owned = true
+	_game_mode_daemon_present = true
 	_backend = backend
 	_restore_on_enter = false
 	_connect_backend(_backend)
@@ -588,11 +594,13 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 
 
 ## Registers again every hold [code]gamemoded[/code] dropped. Left for later
-## while the portal cannot be reached. A pid the new daemon rejects is
-## dropped and reported: the hold is not there, and repeating the call would
-## not change that.
+## while the portal cannot be reached, or while no new daemon has appeared. A
+## pid the new daemon rejects is dropped and reported: the hold is not there,
+## and repeating the call would not change that.
 func _retake_lost_game_mode() -> void:
-	if _game_mode_lost_pids.is_empty() or not has_capability(Capability.GAME_MODE):
+	if _game_mode_lost_pids.is_empty() or not _game_mode_daemon_present:
+		return
+	if not has_capability(Capability.GAME_MODE):
 		return
 	var lost: Array = _game_mode_lost_pids.keys()
 	_game_mode_lost_pids.clear()
@@ -653,7 +661,8 @@ func _on_portal_error(context: String, message: String) -> void:
 ## instead, so the next call fails locally. GameMode holds are left alone —
 ## gamemoded tracks the game process, not the portal process, so a restart
 ## does not drop them and registering again would be rejected. Holds that
-## gamemoded itself dropped while the portal was away are taken again here.
+## gamemoded itself dropped are taken again here if a new daemon came up while
+## the portal was away; otherwise they keep waiting for one.
 func _on_portal_presence_changed(available: bool) -> void:
 	if available:
 		_portal_name_owned = true
@@ -672,6 +681,7 @@ func _on_portal_presence_changed(available: bool) -> void:
 ## every hold is gone with it. Those are kept as lost, not released: the game
 ## still wants them, and the next instance gets them back.
 func _on_game_mode_daemon_presence_changed(available: bool) -> void:
+	_game_mode_daemon_present = available
 	if available:
 		_retake_lost_game_mode()
 		return
