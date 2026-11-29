@@ -51,7 +51,7 @@ jobs:
       # enough: the analysed sources do not vary by target or architecture.
       - name: Install uv
         if: matrix.target == 'editor' && matrix.arch == 'x86_64'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: clang-tidy
         if: matrix.target == 'editor' && matrix.arch == 'x86_64'
@@ -247,7 +247,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       # Tool versions are pinned in scripts/check.sh and run through uvx, so
       # these match a local `scripts/check.sh lint` exactly.
       - name: clang-format
@@ -269,7 +269,7 @@ jobs:
             bash -n "$script"
             echo "ok $script"
           done
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: shellcheck
         run: ./scripts/check.sh shell
       - name: Packaging is reproducible and the Asset Library export is the addon
