@@ -8,6 +8,8 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-11-29
+
 ### Added
 
 - CI uploads a reproducible `godot-xdg-portals-<version>-g<sha>-asset-store.zip`
@@ -313,6 +315,7 @@ is the first published release.
   `--talk-name=org.freedesktop.portal.Desktop`; no wildcard `--talk-name` and no
   system bus access.
 
-[Unreleased]: https://github.com/KevinTCoughlin/godot-xdg-portals/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/KevinTCoughlin/godot-xdg-portals/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.3.0
 [0.2.1]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.2.1
 [0.2.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.2.0
