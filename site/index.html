@@ -277,7 +277,7 @@ SPDX-License-Identifier: MIT
           <li><code>OS.execute("gdbus", ...)</code> &mdash; fails in a sandbox, and spawns a process per call.</li>
           <li>Talking to <code>gamemoded</code> directly &mdash; needs a broad <code>--talk-name</code> that reviewers push back on.</li>
           <li>Screen blanks during your cutscene because nothing inhibited the idle timer.</li>
-          <li>No way to know the laptop just entered power-saver mode.</li>
+          <li>No way to know the laptop just entered power-saver mode, or that the screen locked.</li>
           <li>Desktop-specific code paths for GNOME vs KDE vs wlroots.</li>
         </ul>
       </div>
@@ -316,8 +316,9 @@ SPDX-License-Identifier: MIT
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         <h3>Inhibit</h3>
         <p class="iface">org.<wbr>freedesktop.<wbr>portal.<wbr>Inhibit</p>
-        <p>Block idle, suspend, logout or user switching for as long as you hold the handle. Cutscenes stay on screen.</p>
+        <p>Block idle, suspend, logout or user switching for as long as you hold the handle. Cutscenes stay on screen. New on <code>main</code>: watch the screen lock and logout requests.</p>
         <div class="api">DesktopServices.inhibit(flags, reason)</div>
+        <div class="api">DesktopServices.start_session_monitor()</div>
       </article>
 
       <article class="card">
@@ -385,6 +386,16 @@ SPDX-License-Identifier: MIT
 
 <span class="c-key">func</span> <span class="c-fn">_on_power_saver_changed</span>(enabled: <span class="c-key">bool</span>) -&gt; <span class="c-key">void</span>:
     Engine.max_fps = <span class="c-lit">30</span> <span class="c-key">if</span> enabled <span class="c-key">else</span> <span class="c-lit">0</span></pre>
+    </div>
+
+    <div class="code-block">
+      <p class="code-label">Pause behind a locked screen (on <code>main</code>, ships in 0.4.0)</p>
+<pre><span class="c-key">func</span> <span class="c-fn">_ready</span>() -&gt; <span class="c-key">void</span>:
+    DesktopServices.screensaver_changed.<span class="c-fn">connect</span>(_on_screensaver_changed)
+    DesktopServices.<span class="c-fn">start_session_monitor</span>()
+
+<span class="c-key">func</span> <span class="c-fn">_on_screensaver_changed</span>(locked: <span class="c-key">bool</span>) -&gt; <span class="c-key">void</span>:
+    get_tree().paused = locked</pre>
     </div>
 
     <div class="code-block">
