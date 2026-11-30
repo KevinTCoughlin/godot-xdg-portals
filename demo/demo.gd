@@ -20,6 +20,9 @@ func _ready() -> void:
 	DesktopServices.request_completed.connect(_on_request_completed)
 	DesktopServices.notification_action_invoked.connect(_on_action_invoked)
 	DesktopServices.portal_error.connect(_on_portal_error)
+	DesktopServices.session_monitor_changed.connect(_on_session_monitor_changed)
+	DesktopServices.screensaver_changed.connect(_on_screensaver_changed)
+	DesktopServices.session_state_changed.connect(_on_session_state_changed)
 
 	%QueryGameModeButton.pressed.connect(_on_query_game_mode)
 	%RequestGameModeButton.pressed.connect(_on_request_game_mode)
@@ -27,6 +30,7 @@ func _ready() -> void:
 	%InhibitButton.pressed.connect(_on_inhibit)
 	%CloseInhibitButton.pressed.connect(_on_close_inhibit)
 	%PowerSaverButton.pressed.connect(_on_power_saver)
+	%SessionMonitorButton.pressed.connect(_on_toggle_session_monitor)
 	%OpenUriButton.pressed.connect(_on_open_uri)
 	%SchemeButton.pressed.connect(_on_scheme_supported)
 	%NotifyButton.pressed.connect(_on_notify)
@@ -141,6 +145,36 @@ func _on_remove_notify() -> void:
 			% ("ok" if DesktopServices.remove_notification("demo") else "failed")
 		)
 	)
+
+
+func _on_toggle_session_monitor() -> void:
+	if DesktopServices.is_session_monitor_active():
+		_write(
+			(
+				"stop_session_monitor: %s"
+				% ("ok" if DesktopServices.stop_session_monitor() else "failed")
+			)
+		)
+		return
+	_write(
+		(
+			"start_session_monitor: %s"
+			% ("started" if DesktopServices.start_session_monitor() else "unavailable")
+		)
+	)
+
+
+func _on_session_monitor_changed(active: bool) -> void:
+	_write("[signal] session_monitor_changed: %s" % active)
+	%SessionMonitorButton.text = "Stop session monitor" if active else "Start session monitor"
+
+
+func _on_screensaver_changed(active: bool) -> void:
+	_write("[signal] screensaver_changed: %s" % active)
+
+
+func _on_session_state_changed(state: int) -> void:
+	_write("[signal] session_state_changed: %s" % DesktopServices.SessionState.find_key(state))
 
 
 func _on_power_saver_changed(enabled: bool) -> void:

@@ -425,6 +425,17 @@ void XdgPortalNative::subscribe_all() {
 			PORTAL_BUS_NAME, IFACE_NOTIFICATION, "ActionInvoked", PORTAL_OBJECT_PATH,
 			nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
 			&XdgPortalNative::on_action_invoked, this, nullptr);
+	// Session monitoring. StateChanged names the session it is for; the facade
+	// keeps only its own. Closed arrives on the session's own path, which is
+	// not known until CreateMonitor answers, so it is matched on any path.
+	inhibit_state_subscription = g_dbus_connection_signal_subscribe(connection,
+			PORTAL_BUS_NAME, IFACE_INHIBIT, "StateChanged", PORTAL_OBJECT_PATH,
+			nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+			&XdgPortalNative::on_inhibit_state_changed, this, nullptr);
+	session_closed_subscription = g_dbus_connection_signal_subscribe(connection,
+			PORTAL_BUS_NAME, IFACE_SESSION, "Closed", nullptr,
+			nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+			&XdgPortalNative::on_session_closed, this, nullptr);
 	// Tells a portal that crashed or restarted apart from one that is just quiet.
 	portal_name_watch = g_bus_watch_name_on_connection(connection, PORTAL_BUS_NAME,
 			G_BUS_NAME_WATCHER_FLAGS_NONE, &XdgPortalNative::on_portal_appeared,
@@ -436,13 +447,15 @@ void XdgPortalNative::subscribe_all() {
 			GAME_MODE_DAEMON_BUS_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
 			&XdgPortalNative::on_game_mode_daemon_appeared,
 			&XdgPortalNative::on_game_mode_daemon_vanished, this, nullptr);
-	XDGP_LOG("subscribed: response %u, power %u, action %u, watch %u, gamemode watch %u\n",
+	XDGP_LOG("subscribed: response %u, power %u, action %u, state %u, closed %u, watch %u, gamemode watch %u\n",
 			response_subscription, power_saver_subscription, action_invoked_subscription,
-			portal_name_watch, game_mode_daemon_watch);
+			inhibit_state_subscription, session_closed_subscription, portal_name_watch,
+			game_mode_daemon_watch);
 }
 
 void XdgPortalNative::unsubscribe_all() {
-	for (guint *id : { &response_subscription, &power_saver_subscription, &action_invoked_subscription }) {
+	for (guint *id : { &response_subscription, &power_saver_subscription, &action_invoked_subscription,
+				 &inhibit_state_subscription, &session_closed_subscription }) {
 		if (*id != 0) {
 			g_dbus_connection_signal_unsubscribe(connection, *id);
 			*id = 0;
@@ -1111,6 +1124,122 @@ bool XdgPortalNative::close_request(const String &p_handle) {
 	return true;
 }
 
+// --- Inhibit session monitoring -------------------------------------------
+
+namespace {
+
+// A session handle this extension may call: an object path under the portal's
+// session prefix. Anything else is refused before it can reach g_variant_new,
+// which aborts on an invalid object path.
+bool is_session_handle(const String &p_handle) {
+	const CharString utf8 = p_handle.utf8();
+	return p_handle.begins_with(PORTAL_SESSION_PATH_PREFIX) && g_variant_is_object_path(utf8.get_data());
+}
+
+} // namespace
+
+String XdgPortalNative::create_inhibit_monitor(const String &p_parent_window) {
+	if (connection == nullptr) {
+		return String();
+	}
+
+	String token;
+	String handle = begin_request(token, "Inhibit.CreateMonitor");
+	if (handle.is_empty()) {
+		return String();
+	}
+	// The request token is unique per call; reusing it keeps the session path
+	// unique too, and the two easy to match up in a bus trace.
+	const String session_token = "session_" + token;
+
+	GVariantBuilder options;
+	g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token.utf8().get_data()));
+	g_variant_builder_add(&options, "{sv}", "session_handle_token",
+			g_variant_new_string(session_token.utf8().get_data()));
+
+	call_portal_async(IFACE_INHIBIT, "CreateMonitor",
+			g_variant_new("(sa{sv})", p_parent_window.utf8().get_data(), &options), handle);
+	return handle;
+}
+
+bool XdgPortalNative::inhibit_query_end_response(const String &p_session_handle) {
+	if (connection == nullptr || !is_session_handle(p_session_handle)) {
+		return false;
+	}
+	GVariant *reply = call_portal_sync(IFACE_INHIBIT, "QueryEndResponse",
+			g_variant_new("(o)", p_session_handle.utf8().get_data()), nullptr,
+			"Inhibit.QueryEndResponse");
+	if (reply == nullptr) {
+		return false;
+	}
+	g_variant_unref(reply);
+	return true;
+}
+
+bool XdgPortalNative::close_session(const String &p_session_handle) {
+	if (connection == nullptr || !is_session_handle(p_session_handle)) {
+		return false;
+	}
+	GError *error = nullptr;
+	GVariant *reply = g_dbus_connection_call_sync(connection, PORTAL_BUS_NAME,
+			p_session_handle.utf8().get_data(), IFACE_SESSION, "Close", nullptr, nullptr,
+			G_DBUS_CALL_FLAGS_NONE, SYNC_CALL_TIMEOUT_MS, cancellable, &error);
+	if (reply == nullptr) {
+		if (error != nullptr) {
+			emit_error("Session.Close", String::utf8(error->message));
+			g_error_free(error);
+		}
+		return false;
+	}
+	g_variant_unref(reply);
+	return true;
+}
+
+void XdgPortalNative::on_inhibit_state_changed(GDBusConnection * /*p_connection*/, const gchar * /*p_sender*/,
+		const gchar * /*p_path*/, const gchar * /*p_interface*/, const gchar * /*p_signal*/,
+		GVariant *p_parameters, gpointer p_user_data) {
+	auto *self = static_cast<XdgPortalNative *>(p_user_data);
+	if (self->shutting_down.load()) {
+		return;
+	}
+	if (!g_variant_is_of_type(p_parameters, G_VARIANT_TYPE("(oa{sv})"))) {
+		return;
+	}
+
+	const gchar *session = nullptr;
+	GVariant *state = nullptr;
+	g_variant_get(p_parameters, "(&o@a{sv})", &session, &state);
+	// Both keys are optional: `session-state` is new in version 3, and a portal
+	// may send either alone. An absent key is passed on as unknown, never as a
+	// default that reads like an answer. A value of the wrong type is absent.
+	Variant screensaver_active;
+	gboolean active = FALSE;
+	if (g_variant_lookup(state, "screensaver-active", "b", &active)) {
+		screensaver_active = static_cast<bool>(active);
+	}
+	guint32 session_state = 0;
+	if (!g_variant_lookup(state, "session-state", "u", &session_state)) {
+		session_state = 0;
+	}
+	g_variant_unref(state);
+	XDGP_LOG("StateChanged for %s: session-state %u\n", session, session_state);
+
+	self->call_deferred("emit_signal", "inhibit_state_changed", String::utf8(session), screensaver_active,
+			static_cast<int64_t>(session_state));
+}
+
+void XdgPortalNative::on_session_closed(GDBusConnection * /*p_connection*/, const gchar * /*p_sender*/,
+		const gchar *p_path, const gchar * /*p_interface*/, const gchar * /*p_signal*/,
+		GVariant * /*p_parameters*/, gpointer p_user_data) {
+	auto *self = static_cast<XdgPortalNative *>(p_user_data);
+	if (self->shutting_down.load()) {
+		return;
+	}
+	XDGP_LOG("session %s closed by the portal\n", p_path);
+	self->call_deferred("emit_signal", "session_closed", String::utf8(p_path));
+}
+
 // --- PowerProfileMonitor ----------------------------------------------------
 
 void XdgPortalNative::apply_power_saver(bool p_enabled, bool p_from_signal, std::uint64_t p_epoch_at_start) {
@@ -1403,6 +1532,10 @@ void XdgPortalNative::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("inhibit", "flags", "reason", "parent_window"), &XdgPortalNative::inhibit);
 	ClassDB::bind_method(D_METHOD("close_request", "handle"), &XdgPortalNative::close_request);
+	ClassDB::bind_method(D_METHOD("create_inhibit_monitor", "parent_window"), &XdgPortalNative::create_inhibit_monitor);
+	ClassDB::bind_method(D_METHOD("inhibit_query_end_response", "session_handle"),
+			&XdgPortalNative::inhibit_query_end_response);
+	ClassDB::bind_method(D_METHOD("close_session", "session_handle"), &XdgPortalNative::close_session);
 
 	ClassDB::bind_method(D_METHOD("power_saver_state"), &XdgPortalNative::power_saver_state);
 
@@ -1429,6 +1562,13 @@ void XdgPortalNative::_bind_methods() {
 			PropertyInfo(Variant::STRING, "message")));
 	ADD_SIGNAL(MethodInfo("portal_presence_changed", PropertyInfo(Variant::BOOL, "available")));
 	ADD_SIGNAL(MethodInfo("game_mode_daemon_presence_changed", PropertyInfo(Variant::BOOL, "available")));
+	// `screensaver_active` is null when the portal did not say; `session_state`
+	// is 0 then, otherwise the portal's 1 running, 2 query end, 3 ending.
+	ADD_SIGNAL(MethodInfo("inhibit_state_changed",
+			PropertyInfo(Variant::STRING, "session_handle"),
+			PropertyInfo(Variant::NIL, "screensaver_active", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NIL_IS_VARIANT),
+			PropertyInfo(Variant::INT, "session_state")));
+	ADD_SIGNAL(MethodInfo("session_closed", PropertyInfo(Variant::STRING, "session_handle")));
 }
 
 } // namespace xdg_portals

@@ -15,11 +15,14 @@ are on the releases page. CI enforces clang-format, clang-tidy,
 warnings-as-errors and gdlint, and runs the native smoke test against a fake
 portal in seven modes, also under ASan + UBSan.
 
-## 0.4.0 — candidates
+## 0.4.0 — in progress
 
-- **Inhibit session state monitoring.** `org.freedesktop.portal.Inhibit` also
-  offers `CreateMonitor` and the `StateChanged` signal for
-  screensaver-active/session-running state. Useful for pausing on lock.
+- **Inhibit session state monitoring — done.** `start_session_monitor()`
+  reports screen lock and session state, and acknowledges a query-end after the
+  game has had a chance to take a logout inhibition. It still needs the two new
+  desktop checklist rows run on GNOME and KDE.
+
+## 0.4.0 — candidates
 - **Godot 4.8, once it is stable.** 4.7.2 stays the production pin until then. The beta is an opt-in CI workflow, not a supported target. See issue #22.
 - **C# support for the .NET flavour of the engine.** See below; the native
   layer already works there, so this is a binding and packaging question

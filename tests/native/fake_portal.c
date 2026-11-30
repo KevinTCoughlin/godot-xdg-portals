@@ -8,7 +8,7 @@
 // session bus, with no desktop, no display and no real portal service. It
 // implements exactly the surface this addon uses, answers deterministically,
 // and drives the asynchronous paths (Request.Response, PropertiesChanged,
-// ActionInvoked) on a fixed schedule.
+// ActionInvoked, StateChanged) on a fixed schedule.
 //
 // It is a test fixture, not a portal implementation: it is never installed and
 // never shipped in a release archive.
@@ -19,6 +19,8 @@
 //   --response-delay MS      Delay before Request::Response (default 50). 0
 //                            sends it straight after the method reply, which
 //                            is what exposes a client that subscribes late.
+//                            For CreateMonitor, 0 also sends the session's
+//                            first StateChanged before its Response.
 //   --gamemode-other-active  QueryStatus reports GameMode active (1) for a pid
 //                            that has not registered, as when another game
 //                            holds it.
@@ -76,6 +78,18 @@ static const gchar *INTROSPECTION_XML =
 		"      <arg type='a{sv}' name='options' direction='in'/>"
 		"      <arg type='o' name='handle' direction='out'/>"
 		"    </method>"
+		"    <method name='CreateMonitor'>"
+		"      <arg type='s' name='window' direction='in'/>"
+		"      <arg type='a{sv}' name='options' direction='in'/>"
+		"      <arg type='o' name='handle' direction='out'/>"
+		"    </method>"
+		"    <method name='QueryEndResponse'>"
+		"      <arg type='o' name='session_handle' direction='in'/>"
+		"    </method>"
+		"    <signal name='StateChanged'>"
+		"      <arg type='o' name='session_handle'/>"
+		"      <arg type='a{sv}' name='state'/>"
+		"    </signal>"
 		"    <property name='version' type='u' access='read'/>"
 		"  </interface>"
 		"  <interface name='org.freedesktop.portal.PowerProfileMonitor'>"
@@ -110,6 +124,12 @@ static const gchar *INTROSPECTION_XML =
 		"      <arg type='av' name='parameter'/>"
 		"    </signal>"
 		"    <property name='version' type='u' access='read'/>"
+		"  </interface>"
+		"  <interface name='org.freedesktop.portal.Session'>"
+		"    <method name='Close'/>"
+		"    <signal name='Closed'>"
+		"      <arg type='a{sv}' name='details'/>"
+		"    </signal>"
 		"  </interface>"
 		"  <interface name='org.freedesktop.portal.Request'>"
 		"    <method name='Close'/>"
@@ -148,18 +168,27 @@ static gboolean lied_about_power = FALSE;
 // registered by this pid, as org.freedesktop.portal.GameMode specifies.
 static GHashTable *registered_pids = NULL;
 
+// The one monitoring session CreateMonitor has created, and its owner. A
+// QueryEndResponse naming anything else is refused.
+static gchar *monitor_session = NULL;
+static gchar *monitor_sender = NULL;
+
 typedef struct {
 	gchar *handle;
 	gchar *sender;
 	guint32 response;
 	// Adds a value of each kind a portal's results can carry.
 	gboolean detailed;
+	// For CreateMonitor: the session handle the results carry. NULL reports
+	// the request handle there instead, which the Inhibit check relies on.
+	gchar *session;
 } PendingResponse;
 
 static void pending_response_free(gpointer data) {
 	PendingResponse *pending = data;
 	g_free(pending->handle);
 	g_free(pending->sender);
+	g_free(pending->session);
 	g_free(pending);
 }
 
@@ -168,7 +197,8 @@ static gboolean emit_response(gpointer data) {
 	PendingResponse *pending = data;
 	GVariantBuilder results;
 	g_variant_builder_init(&results, G_VARIANT_TYPE("a{sv}"));
-	g_variant_builder_add(&results, "{sv}", "session_handle", g_variant_new_string(pending->handle));
+	g_variant_builder_add(&results, "{sv}", "session_handle",
+			g_variant_new_string(pending->session != NULL ? pending->session : pending->handle));
 	if (pending->detailed) {
 		static const gchar *const uris[] = { "https://a.example/", "https://b.example/", NULL };
 		g_variant_builder_add(&results, "{sv}", "uris", g_variant_new_strv(uris, -1));
@@ -457,6 +487,57 @@ static void schedule_response(const gchar *sender, gchar *handle, guint32 respon
 			pending_response_free);
 }
 
+// The session path a client predicts from its session_handle_token, built the
+// same way as a request path.
+static gchar *session_path_for(const gchar *sender, GVariant *options) {
+	const gchar *token = NULL;
+	if (!g_variant_lookup(options, "session_handle_token", "&s", &token)) {
+		token = "s";
+	}
+	gchar *escaped = g_strdup(sender[0] == ':' ? sender + 1 : sender);
+	for (gchar *c = escaped; *c != '\0'; c++) {
+		if (*c == '.') {
+			*c = '_';
+		}
+	}
+	gchar *path = g_strdup_printf("%s/session/%s/%s", PORTAL_PATH, escaped, token);
+	g_free(escaped);
+	return path;
+}
+
+// Emits org.freedesktop.portal.Inhibit::StateChanged for the monitoring session.
+static void emit_state_changed(gboolean screensaver_active, guint32 session_state) {
+	if (monitor_session == NULL) {
+		return;
+	}
+	GVariantBuilder state;
+	g_variant_builder_init(&state, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&state, "{sv}", "screensaver-active", g_variant_new_boolean(screensaver_active));
+	g_variant_builder_add(&state, "{sv}", "session-state", g_variant_new_uint32(session_state));
+	GError *err = NULL;
+	gboolean ok = g_dbus_connection_emit_signal(bus, monitor_sender, PORTAL_PATH,
+			"org.freedesktop.portal.Inhibit", "StateChanged",
+			g_variant_new("(o@a{sv})", monitor_session, g_variant_builder_end(&state)), &err);
+	printf("fake-portal: StateChanged %s screensaver=%d state=%u: %s\n", monitor_session,
+			screensaver_active, session_state, ok ? "ok" : err->message);
+	fflush(stdout);
+	g_clear_error(&err);
+}
+
+static gboolean emit_running(gpointer data) {
+	(void)data;
+	emit_state_changed(FALSE, 1);
+	return G_SOURCE_REMOVE;
+}
+
+// The screen locks and the session asks whether it may end. The client must
+// answer with QueryEndResponse; only then does the session move on.
+static gboolean emit_query_end(gpointer data) {
+	(void)data;
+	emit_state_changed(TRUE, 2);
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean quit_loop(gpointer data) {
 	(void)data;
 	printf("fake-portal: exiting with a request still pending\n");
@@ -513,7 +594,6 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		const gchar *object_path, const gchar *interface_name, const gchar *method_name,
 		GVariant *parameters, GDBusMethodInvocation *invocation, gpointer user_data) {
 	(void)connection;
-	(void)object_path;
 	(void)user_data;
 
 	printf("fake-portal: %s.%s from %s\n", interface_name, method_name, sender);
@@ -574,6 +654,76 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		}
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
 		schedule_response(sender, handle, other ? 2 : 0, other);
+		return;
+	}
+
+	if (g_strcmp0(interface_name, "org.freedesktop.portal.Inhibit") == 0 &&
+			g_strcmp0(method_name, "CreateMonitor") == 0) {
+		GVariant *options = g_variant_get_child_value(parameters, 1);
+		gchar *handle = request_path_for(sender, options);
+		gchar *session = session_path_for(sender, options);
+		g_variant_unref(options);
+		GError *error = NULL;
+		g_dbus_connection_register_object(connection, session,
+				g_dbus_node_info_lookup_interface(introspection, "org.freedesktop.portal.Session"),
+				&VTABLE, NULL, NULL, &error);
+		if (error != NULL) {
+			g_dbus_method_invocation_return_gerror(invocation, error);
+			g_clear_error(&error);
+			g_free(handle);
+			g_free(session);
+			return;
+		}
+		g_free(monitor_session);
+		g_free(monitor_sender);
+		monitor_session = g_strdup(session);
+		monitor_sender = g_strdup(sender);
+		g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+		if (response_delay_ms == 0) {
+			// Ahead of the Response that names the session: the client has to
+			// hold it until then.
+			emit_running(NULL);
+		} else {
+			g_timeout_add(response_delay_ms + 20, emit_running, NULL);
+		}
+		PendingResponse *pending = g_new0(PendingResponse, 1);
+		pending->handle = handle;
+		pending->sender = g_strdup(sender);
+		pending->response = 0;
+		pending->session = session;
+		g_timeout_add_full(G_PRIORITY_DEFAULT, response_delay_ms, emit_response, pending,
+				pending_response_free);
+		g_timeout_add(response_delay_ms + 150, emit_query_end, NULL);
+		return;
+	}
+
+	if (g_strcmp0(interface_name, "org.freedesktop.portal.Inhibit") == 0 &&
+			g_strcmp0(method_name, "QueryEndResponse") == 0) {
+		const gchar *session = NULL;
+		g_variant_get(parameters, "(&o)", &session);
+		if (g_strcmp0(session, monitor_session) != 0 || g_strcmp0(sender, monitor_sender) != 0) {
+			g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS,
+					"QueryEndResponse for unknown session %s", session);
+			return;
+		}
+		printf("fake-portal: QueryEndResponse for %s\n", session);
+		fflush(stdout);
+		g_dbus_method_invocation_return_value(invocation, NULL);
+		// Acknowledged, so the session proceeds. The client sees ENDING only
+		// if its acknowledgement named the right session.
+		emit_state_changed(TRUE, 3);
+		return;
+	}
+
+	if (g_strcmp0(interface_name, "org.freedesktop.portal.Session") == 0 &&
+			g_strcmp0(method_name, "Close") == 0) {
+		printf("fake-portal: Session.Close on %s\n", object_path);
+		fflush(stdout);
+		if (g_strcmp0(object_path, monitor_session) == 0) {
+			g_clear_pointer(&monitor_session, g_free);
+			g_clear_pointer(&monitor_sender, g_free);
+		}
+		g_dbus_method_invocation_return_value(invocation, NULL);
 		return;
 	}
 
@@ -714,8 +864,8 @@ static void on_bus_acquired(GDBusConnection *connection, const gchar *name, gpoi
 	bus = connection;
 
 	for (guint i = 0; introspection->interfaces[i] != NULL; i++) {
-		if (g_strcmp0(introspection->interfaces[i]->name,
-					"org.freedesktop.portal.Request") == 0) {
+		if (g_strcmp0(introspection->interfaces[i]->name, "org.freedesktop.portal.Request") == 0 ||
+				g_strcmp0(introspection->interfaces[i]->name, "org.freedesktop.portal.Session") == 0) {
 			continue;
 		}
 		GError *error = NULL;

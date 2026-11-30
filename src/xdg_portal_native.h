@@ -40,8 +40,9 @@ namespace xdg_portals {
 //
 // Outgoing calls are of two kinds:
 //   * Non-interactive calls (property reads, GameMode, Notification, Request
-//     .Close) are bounded by SYNC_CALL_TIMEOUT_MS.
-//   * Interactive calls (Inhibit, OpenURI) predict their request handle and are
+//     .Close, Session.Close, QueryEndResponse) are bounded by
+//     SYNC_CALL_TIMEOUT_MS.
+//   * Interactive calls (Inhibit, CreateMonitor, OpenURI) predict their request handle and are
 //     issued asynchronously. One subscription to every
 //     `org.freedesktop.portal.Request::Response` from the portal routes each
 //     Response to its request by object path. They never block the caller.
@@ -78,6 +79,17 @@ public:
 	// started at all.
 	godot::String inhibit(int p_flags, const godot::String &p_reason, const godot::String &p_parent_window);
 	bool close_request(const godot::String &p_handle);
+
+	// Session monitoring, version 2 and later. Starts CreateMonitor and returns
+	// its request handle, or an empty string when the call could not be
+	// started. A successful Response carries `session_handle`, after which
+	// StateChanged for that session is emitted as `inhibit_state_changed`.
+	godot::String create_inhibit_monitor(const godot::String &p_parent_window);
+	// QueryEndResponse, version 3 and later. Bounded and synchronous.
+	bool inhibit_query_end_response(const godot::String &p_session_handle);
+	// org.freedesktop.portal.Session.Close. A session the portal closes itself
+	// is reported as `session_closed` instead.
+	bool close_session(const godot::String &p_session_handle);
 
 	// --- org.freedesktop.portal.PowerProfileMonitor --------------------------
 	// -1 unknown, 0 disabled, 1 enabled.
@@ -135,6 +147,8 @@ private:
 	guint response_subscription = 0;
 	guint power_saver_subscription = 0;
 	guint action_invoked_subscription = 0;
+	guint inhibit_state_subscription = 0;
+	guint session_closed_subscription = 0;
 	guint portal_name_watch = 0;
 	guint game_mode_daemon_watch = 0;
 	// Whether the GameMode daemon's name has been reported at least once, and
@@ -237,6 +251,12 @@ private:
 			const gchar *p_path, const gchar *p_interface, const gchar *p_signal,
 			GVariant *p_parameters, gpointer p_user_data);
 	static void on_action_invoked(GDBusConnection *p_connection, const gchar *p_sender,
+			const gchar *p_path, const gchar *p_interface, const gchar *p_signal,
+			GVariant *p_parameters, gpointer p_user_data);
+	static void on_inhibit_state_changed(GDBusConnection *p_connection, const gchar *p_sender,
+			const gchar *p_path, const gchar *p_interface, const gchar *p_signal,
+			GVariant *p_parameters, gpointer p_user_data);
+	static void on_session_closed(GDBusConnection *p_connection, const gchar *p_sender,
 			const gchar *p_path, const gchar *p_interface, const gchar *p_signal,
 			GVariant *p_parameters, gpointer p_user_data);
 	static void on_portal_appeared(GDBusConnection *p_connection, const gchar *p_name,

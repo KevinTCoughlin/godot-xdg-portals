@@ -23,6 +23,7 @@ const SUITES: Array[String] = [
 	"res://tests/test_notification.gd",
 	"res://tests/test_open_uri.gd",
 	"res://tests/test_power_profile.gd",
+	"res://tests/test_session_monitor.gd",
 ]
 
 

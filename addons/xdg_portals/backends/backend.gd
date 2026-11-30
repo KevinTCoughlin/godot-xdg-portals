@@ -41,6 +41,18 @@ signal portal_presence_changed(available: bool)
 ## daemon that stays up for the whole session.
 signal game_mode_daemon_presence_changed(available: bool)
 
+## Emitted when the portal reports the state of a monitoring session started
+## with [method create_inhibit_monitor]. [param screensaver_active] is
+## [code]null[/code] when the portal did not say. [param session_state] is the
+## portal's own code (1 running, 2 query end, 3 ending), or 0 when it did not
+## say. The facade keeps only its own session's states.
+signal inhibit_state_changed(
+	session_handle: String, screensaver_active: Variant, session_state: int
+)
+
+## Emitted when the portal closes a session on its own.
+signal session_closed(session_handle: String)
+
 
 ## Short identifier used for diagnostics, e.g. [code]"native"[/code].
 func get_backend_name() -> String:
@@ -108,6 +120,23 @@ func get_supported_inhibit_flags() -> int:
 
 ## Closes a pending request handle.
 func close_request(_handle: String) -> bool:
+	return false
+
+
+## Starts a session monitor. Returns the request handle, or an empty string when
+## nothing was started. A successful completion carries the session in
+## [code]results["session_handle"][/code].
+func create_inhibit_monitor(_parent_window: String) -> String:
+	return ""
+
+
+## Acknowledges a query-end state for [param _session_handle].
+func inhibit_query_end_response(_session_handle: String) -> bool:
+	return false
+
+
+## Closes a session created by [method create_inhibit_monitor].
+func close_session(_session_handle: String) -> bool:
 	return false
 
 
