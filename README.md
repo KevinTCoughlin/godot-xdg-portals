@@ -6,10 +6,11 @@ Typed, sandbox-safe access to selected [XDG Desktop Portal](https://flatpak.gith
 APIs from Godot 4.4+, as a GDExtension plus a small GDScript facade.
 
 It works on native Linux and inside Flatpak, hides D-Bus entirely from game
-code, and degrades safely everywhere else: on Windows, mobile, web and
-headless Linux without a session bus, the addon loads a null backend and every
-call reports "unavailable" instead of crashing.
+code, and degrades safely everywhere else. macOS reports power-saver state. On
+Windows, mobile, web and headless Linux without a session bus, the addon loads
+a null backend and every call reports "unavailable" instead of crashing.
 
+- Website: <https://kevintcoughlin.com/godot-xdg-portals/>
 - Repository: <https://github.com/KevinTCoughlin/godot-xdg-portals>
 - License: MIT (see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md))
 
@@ -45,7 +46,7 @@ exposes no way to make an arbitrary D-Bus call.
    builds both `x86_64` and `arm64` archives, plus a single
    `godot-xdg-portals-<version>-asset-store.zip` that carries the Linux
    `x86_64`/`arm64` and universal macOS libraries together (the same archive
-   published on the Godot Asset Store). From 0.2.2 every archive also has
+   published on the Godot Asset Store). From 0.3.0 every archive also has
    signed build provenance:
    `gh attestation verify <zip> --repo KevinTCoughlin/godot-xdg-portals`.
 2. Extract its `addons/xdg_portals` directory into your project's `addons/`.
@@ -128,6 +129,28 @@ func _on_power_saver_changed(enabled: bool) -> void:
     Engine.max_fps = 30 if enabled else 0
 ```
 
+Pause behind a locked screen, and save before a logout. This is new on
+`main` and ships in 0.4.0; it needs Inhibit version 2, or 3 for the session
+state:
+
+```gdscript
+var _save_handle := ""
+
+func _ready() -> void:
+    DesktopServices.screensaver_changed.connect(_on_screensaver_changed)
+    DesktopServices.session_state_changed.connect(_on_session_state_changed)
+    DesktopServices.start_session_monitor()
+
+func _on_screensaver_changed(locked: bool) -> void:
+    get_tree().paused = locked
+
+func _on_session_state_changed(state: DesktopServices.SessionState) -> void:
+    # The facade acknowledges the query once this returns, so inhibit first.
+    if state == DesktopServices.SessionState.QUERY_END and has_unsaved_progress():
+        _save_handle = DesktopServices.inhibit(DesktopServices.InhibitFlags.LOGOUT, "Saving")
+        save_game.call_deferred()
+```
+
 Unknown state is always represented honestly:
 
 ```gdscript
@@ -166,14 +189,21 @@ permission is required for them either.
 ./scripts/run_tests.sh          # uses `godot` from PATH, or $GODOT
 ```
 
-The suite is entirely mock-backed and deterministic: it injects an
-`DesktopServicesMockBackend`, so it needs no session bus, no display and no portal
-service, and behaves identically on a laptop and on CI.
+Testing comes in three tiers:
 
-Testing the *native* backend against a real portal service cannot be done in
-CI — it needs a graphical Linux session with `xdg-desktop-portal` running, and
-several calls show UI a human must answer. Those checks are written up as a
-manual checklist in [`docs/native-testing.md`](docs/native-testing.md).
+- **Mock-backed suite** (`./scripts/run_tests.sh`). It injects a
+  `DesktopServicesMockBackend`, so it needs no session bus, no display and no
+  portal service, and behaves identically on a laptop and in CI.
+- **Native smoke test** (`./scripts/run_native_smoke.sh`). It runs the real
+  GIO code against a scripted fake portal on a private session bus, in seven
+  modes: portal restarts, a stalled start, a wedged bus, and responses that
+  overtake their replies. CI runs it on x86-64 and arm64, and again under
+  AddressSanitizer and UBSan.
+- **Desktop checklist**, which can't run in CI. It needs a graphical session
+  with a real `xdg-desktop-portal`, and some calls show a dialog a person has
+  to answer. It is written up in
+  [`docs/native-testing.md`](docs/native-testing.md), with results in
+  [`docs/desktop-test-results.md`](docs/desktop-test-results.md).
 
 ## Documentation
 
