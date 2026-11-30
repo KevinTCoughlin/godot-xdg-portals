@@ -35,8 +35,31 @@ signal power_saver_changed(enabled: bool)
 
 ## Emitted when an interactive request finishes. [param response] is a
 ## [enum Response] value and [param handle] is the string returned by
-## [method inhibit] or [method open_uri].
+## [method inhibit] or [method open_uri]. The request behind
+## [method start_session_monitor] is not reported here; see
+## [signal session_monitor_changed].
 signal request_completed(handle: String, response: int, results: Dictionary)
+
+## Emitted when the session monitor started by [method start_session_monitor]
+## becomes active, and when it stops: on [method stop_session_monitor], when the
+## portal closes it, or when the portal service goes away. A monitor lost to a
+## portal restart is started again with the new instance.
+signal session_monitor_changed(active: bool)
+
+## Emitted when the screensaver turns on or off, while the session monitor is
+## active. Pausing here is how a game stops running behind a locked screen.
+signal screensaver_changed(active: bool)
+
+## Emitted when the session moves to another [enum SessionState], while the
+## session monitor is active.
+##
+## [constant SessionState.QUERY_END] means the session is asking whether it may
+## end. The facade acknowledges the query to the portal once every handler of
+## this signal has returned, so a handler that needs time (an unsaved game) can
+## call [method inhibit] with [constant InhibitFlags.LOGOUT] first, and the
+## session will not proceed until that handle is closed. Do the saving after
+## returning; the portal expects the acknowledgement within a second.
+signal session_state_changed(state: SessionState)
 
 ## Emitted when the user activates an action on a notification posted with
 ## [method add_notification]. [param action] is the default action or a button
@@ -78,6 +101,15 @@ enum Response {
 	OTHER = 2,  ## The request ended for any other reason, including failure.
 }
 
+## Session state reported by [method get_session_state]. The values match the
+## portal's [code]session-state[/code] codes.
+enum SessionState {
+	UNKNOWN = 0,  ## Not monitored, or the portal has not said.
+	RUNNING = 1,  ## The session is running normally.
+	QUERY_END = 2,  ## The session is asking whether it may end.
+	ENDING = 3,  ## The session is ending.
+}
+
 ## Priority accepted by [method add_notification].
 enum NotificationPriority {
 	LOW = 0,
@@ -114,6 +146,15 @@ const INTERFACE_NAMES: Dictionary = {
 	Capability.NOTIFICATION: "org.freedesktop.portal.Notification",
 }
 
+## Minimum [code]org.freedesktop.portal.Inhibit[/code] version exposing
+## [code]CreateMonitor[/code], which [method start_session_monitor] needs.
+const SESSION_MONITOR_MIN_VERSION: int = 2
+
+## Minimum [code]org.freedesktop.portal.Inhibit[/code] version that reports
+## [code]session-state[/code] and accepts [code]QueryEndResponse[/code]. Older
+## portals report the screensaver only.
+const SESSION_STATE_MIN_VERSION: int = 3
+
 ## Minimum [code]org.freedesktop.portal.OpenURI[/code] version exposing
 ## [code]SchemeSupported[/code].
 const SCHEME_SUPPORTED_MIN_VERSION: int = 5
@@ -149,11 +190,19 @@ var _restore_on_enter: bool = false
 ## leave this true. While it is false, cached capabilities are empty so calls
 ## fail locally instead of blocking on an unowned, activatable name.
 var _portal_name_owned: bool = true
+var _session_monitor := DesktopServicesSessionMonitor.new()
 
 
 func _enter_tree() -> void:
 	if _restore_on_enter and _backend == null:
 		_ensure_backend()
+
+
+func _init() -> void:
+	_session_monitor.active_changed.connect(_on_session_monitor_active_changed)
+	_session_monitor.screensaver_changed.connect(_on_screensaver_changed)
+	_session_monitor.session_state_changed.connect(_on_session_state_changed)
+	_session_monitor.error.connect(_on_session_monitor_error)
 
 
 func _ready() -> void:
@@ -171,6 +220,7 @@ func _exit_tree() -> void:
 	# from that call still has somewhere to go. A handler that swaps backends
 	# mid-release keeps the replacement.
 	_release_held_game_mode(backend)
+	_session_monitor.drop()
 	if _backend != backend:
 		return
 	_disconnect_backend(backend)
@@ -197,6 +247,7 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 		# A registration belongs to the backend that made it; the next one
 		# cannot release it.
 		_release_held_game_mode(_backend)
+		_session_monitor.drop()
 		_disconnect_backend(_backend)
 		_backend.shutdown()
 
@@ -205,6 +256,8 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 	_portal_name_owned = true
 	_game_mode_daemon_present = true
 	_backend = backend
+	_session_monitor.backend = backend
+	_session_monitor.portal_owned = true
 	_restore_on_enter = false
 	_connect_backend(_backend)
 	refresh_capabilities()
@@ -416,6 +469,49 @@ func close_request(handle: String) -> bool:
 	return _backend.close_request(handle)
 
 
+# --- Session monitoring (org.freedesktop.portal.Inhibit) ---------------------
+
+
+## Starts reporting screensaver and session state through
+## [signal screensaver_changed] and [signal session_state_changed].
+##
+## Returns [code]false[/code] when inhibition is unavailable, the portal is older
+## than [constant SESSION_MONITOR_MIN_VERSION], or the request could not be
+## started. Otherwise the monitor becomes active asynchronously, announced by
+## [signal session_monitor_changed]. Calling it again while a monitor is active
+## or starting returns [code]true[/code] and starts nothing.
+##
+## Portals older than [constant SESSION_STATE_MIN_VERSION] report the screensaver
+## only; [method get_session_state] then stays [constant SessionState.UNKNOWN].
+func start_session_monitor(parent_window: String = "") -> bool:
+	_ensure_backend()
+	return _session_monitor.start(parent_window, _can_monitor_session())
+
+
+## Stops the session monitor. Returns [code]false[/code] when there was nothing
+## to stop, or when the portal refused to close the session. Either way no more
+## state is reported, and the getters fall back to unknown.
+func stop_session_monitor() -> bool:
+	return _session_monitor.stop()
+
+
+## Whether a monitoring session is active and reporting state.
+func is_session_monitor_active() -> bool:
+	return _session_monitor.is_active()
+
+
+## Whether the screensaver is active, or [code]null[/code] when unknown: no
+## active monitor, or the portal has not said yet.
+func is_screensaver_active() -> Variant:
+	return _session_monitor.get_screensaver_active()
+
+
+## The session's [enum SessionState], or [constant SessionState.UNKNOWN] when no
+## monitor is active or the portal has not said.
+func get_session_state() -> SessionState:
+	return _session_monitor.get_state() as SessionState
+
+
 # --- org.freedesktop.portal.PowerProfileMonitor ------------------------------
 
 
@@ -614,6 +710,13 @@ func _retake_lost_game_mode() -> void:
 			)
 
 
+func _can_monitor_session() -> bool:
+	return (
+		has_capability(Capability.INHIBIT)
+		and get_interface_version(Capability.INHIBIT) >= SESSION_MONITOR_MIN_VERSION
+	)
+
+
 func _connect_backend(backend: DesktopServicesBackend) -> void:
 	backend.power_saver_changed.connect(_on_power_saver_changed)
 	backend.request_completed.connect(_on_request_completed)
@@ -621,6 +724,8 @@ func _connect_backend(backend: DesktopServicesBackend) -> void:
 	backend.portal_error.connect(_on_portal_error)
 	backend.portal_presence_changed.connect(_on_portal_presence_changed)
 	backend.game_mode_daemon_presence_changed.connect(_on_game_mode_daemon_presence_changed)
+	backend.inhibit_state_changed.connect(_on_inhibit_state_changed)
+	backend.session_closed.connect(_on_session_closed)
 
 
 func _disconnect_backend(backend: DesktopServicesBackend) -> void:
@@ -632,6 +737,8 @@ func _disconnect_backend(backend: DesktopServicesBackend) -> void:
 	_disconnect_signal(
 		backend.game_mode_daemon_presence_changed, _on_game_mode_daemon_presence_changed
 	)
+	_disconnect_signal(backend.inhibit_state_changed, _on_inhibit_state_changed)
+	_disconnect_signal(backend.session_closed, _on_session_closed)
 
 
 func _disconnect_signal(sig: Signal, callback: Callable) -> void:
@@ -644,7 +751,35 @@ func _on_power_saver_changed(enabled: bool) -> void:
 
 
 func _on_request_completed(handle: String, response: int, results: Dictionary) -> void:
+	if _session_monitor.handle_request_completed(handle, response, results):
+		return
 	request_completed.emit(handle, response, results)
+
+
+func _on_inhibit_state_changed(
+	session_handle: String, screensaver_active: Variant, session_state: int
+) -> void:
+	_session_monitor.handle_state_changed(session_handle, screensaver_active, session_state)
+
+
+func _on_session_closed(session_handle: String) -> void:
+	_session_monitor.handle_session_closed(session_handle)
+
+
+func _on_session_monitor_error(context: String, message: String) -> void:
+	portal_error.emit(context, message)
+
+
+func _on_session_monitor_active_changed(active: bool) -> void:
+	session_monitor_changed.emit(active)
+
+
+func _on_screensaver_changed(active: bool) -> void:
+	screensaver_changed.emit(active)
+
+
+func _on_session_state_changed(state: int) -> void:
+	session_state_changed.emit(state as SessionState)
 
 
 func _on_notification_action_invoked(id: String, action: String, parameters: Array) -> void:
@@ -668,12 +803,16 @@ func _on_portal_presence_changed(available: bool) -> void:
 		_portal_name_owned = true
 		refresh_capabilities()
 		_retake_lost_game_mode()
+		_session_monitor.portal_owned = true
+		_session_monitor.handle_portal_appeared(_can_monitor_session())
 		return
 	if not _portal_name_owned:
 		return
 	_portal_name_owned = false
 	_capabilities = {}
 	_interface_versions = {}
+	_session_monitor.portal_owned = false
+	_session_monitor.handle_portal_lost()
 	capabilities_changed.emit()
 
 

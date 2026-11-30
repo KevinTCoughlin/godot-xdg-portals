@@ -18,7 +18,7 @@ call reports "unavailable" instead of crashing.
 | Portal interface | What the addon uses | Godot API |
 | --- | --- | --- |
 | `org.freedesktop.portal.GameMode` | `QueryStatus`, `RegisterGame`, `UnregisterGame` | `query_game_mode()`, `request_game_mode()`, `release_game_mode()` |
-| `org.freedesktop.portal.Inhibit` | `Inhibit`, plus `org.freedesktop.portal.Request.Close` | `inhibit()`, `close_request()` |
+| `org.freedesktop.portal.Inhibit` | `Inhibit`, plus `org.freedesktop.portal.Request.Close`; `CreateMonitor`, `StateChanged` and `QueryEndResponse` on version 2+, plus `org.freedesktop.portal.Session` | `inhibit()`, `close_request()`; `start_session_monitor()`, `screensaver_changed`, `session_state_changed` |
 | `org.freedesktop.portal.PowerProfileMonitor` | `power-saver-enabled` property and its change notifications | `is_power_saver_enabled()`, `power_saver_changed` |
 | `org.freedesktop.portal.OpenURI` | `OpenURI`, and `SchemeSupported` on interface version 5+ | `open_uri()`, `is_scheme_supported()` |
 | `org.freedesktop.portal.Notification` | `AddNotification` (title, body, priority, optional default action and buttons), `RemoveNotification`, `ActionInvoked` | `add_notification()`, `remove_notification()`, `notification_action_invoked` |

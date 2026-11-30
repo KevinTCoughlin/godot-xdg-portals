@@ -70,6 +70,10 @@ var next_power_saver_state: int = 0
 var next_scheme_supported: int = 1
 ## Value returned by the notification methods.
 var next_notification_succeeds: bool = true
+## Value returned by [method close_session].
+var next_close_session_succeeds: bool = true
+## Value returned by [method inhibit_query_end_response].
+var next_query_end_response_succeeds: bool = true
 
 var _handle_counter: int = 0
 
@@ -123,6 +127,24 @@ func close_request(handle: String) -> bool:
 
 func get_supported_inhibit_flags() -> int:
 	return next_supported_inhibit_flags
+
+
+## Returns a request handle like [method inhibit]. Complete it with
+## [method complete_request], passing [code]{"session_handle": ...}[/code] as the
+## portal would.
+func create_inhibit_monitor(parent_window: String) -> String:
+	_record("create_inhibit_monitor", [parent_window])
+	return _next_handle()
+
+
+func inhibit_query_end_response(session_handle: String) -> bool:
+	_record("inhibit_query_end_response", [session_handle])
+	return next_query_end_response_succeeds
+
+
+func close_session(session_handle: String) -> bool:
+	_record("close_session", [session_handle])
+	return next_close_session_succeeds
 
 
 func power_saver_state() -> int:
@@ -192,6 +214,19 @@ func emit_portal_presence(available: bool) -> void:
 ## Emits [signal DesktopServicesBackend.game_mode_daemon_presence_changed].
 func emit_game_mode_daemon_presence(available: bool) -> void:
 	game_mode_daemon_presence_changed.emit(available)
+
+
+## Emits [signal DesktopServicesBackend.inhibit_state_changed]. Pass
+## [code]null[/code] or [code]0[/code] for a key the portal left out.
+func emit_inhibit_state(
+	session_handle: String, screensaver_active: Variant, session_state: int = 0
+) -> void:
+	inhibit_state_changed.emit(session_handle, screensaver_active, session_state)
+
+
+## Emits [signal DesktopServicesBackend.session_closed].
+func emit_session_closed(session_handle: String) -> void:
+	session_closed.emit(session_handle)
 
 
 ## Returns the recorded calls for [param method], in order.

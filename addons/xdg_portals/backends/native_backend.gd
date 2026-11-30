@@ -53,6 +53,8 @@ func _bind(native: RefCounted) -> void:
 	_native.connect("portal_error", _on_portal_error)
 	_native.connect("portal_presence_changed", _on_portal_presence_changed)
 	_native.connect("game_mode_daemon_presence_changed", _on_game_mode_daemon_presence_changed)
+	_native.connect("inhibit_state_changed", _on_inhibit_state_changed)
+	_native.connect("session_closed", _on_session_closed)
 
 
 func get_backend_name() -> String:
@@ -150,6 +152,24 @@ func close_request(handle: String) -> bool:
 	return bool(_native.call("close_request", handle))
 
 
+func create_inhibit_monitor(parent_window: String) -> String:
+	if _native == null:
+		return ""
+	return String(_native.call("create_inhibit_monitor", parent_window))
+
+
+func inhibit_query_end_response(session_handle: String) -> bool:
+	if _native == null:
+		return false
+	return bool(_native.call("inhibit_query_end_response", session_handle))
+
+
+func close_session(session_handle: String) -> bool:
+	if _native == null:
+		return false
+	return bool(_native.call("close_session", session_handle))
+
+
 func power_saver_state() -> int:
 	if _native == null:
 		return -1
@@ -227,3 +247,13 @@ func _on_portal_presence_changed(available: bool) -> void:
 
 func _on_game_mode_daemon_presence_changed(available: bool) -> void:
 	game_mode_daemon_presence_changed.emit(available)
+
+
+func _on_inhibit_state_changed(
+	session_handle: String, screensaver_active: Variant, session_state: int
+) -> void:
+	inhibit_state_changed.emit(session_handle, screensaver_active, session_state)
+
+
+func _on_session_closed(session_handle: String) -> void:
+	session_closed.emit(session_handle)

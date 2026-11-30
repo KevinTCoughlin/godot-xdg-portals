@@ -8,6 +8,28 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- Session monitoring through `org.freedesktop.portal.Inhibit.CreateMonitor`
+  (interface version 2+). `start_session_monitor()` and
+  `stop_session_monitor()` control it. `screensaver_changed` reports screen
+  lock, so a game can pause behind a locked screen. `session_state_changed`
+  reports `RUNNING`, `QUERY_END` and `ENDING` (version 3+), with
+  `is_screensaver_active()` and `get_session_state()` as getters. A query-end is
+  acknowledged with `QueryEndResponse` once the signal's handlers have returned,
+  so a handler can take a logout inhibition first. The monitor is started again
+  when the portal restarts. The demo has a toggle for it, and the desktop
+  checklist has two new rows.
+- `DesktopServicesBackend` gains `create_inhibit_monitor()`,
+  `inhibit_query_end_response()`, `close_session()` and the
+  `inhibit_state_changed` and `session_closed` signals. Each has an honest
+  default, so existing custom backends keep working and report no monitor.
+  `DesktopServicesMockBackend` drives them with `emit_inhibit_state()` and
+  `emit_session_closed()`.
+- The fake portal used by the native smoke test implements `CreateMonitor`,
+  `StateChanged`, `QueryEndResponse` and `Session.Close`. It sends `ENDING` only
+  after the client acknowledges the query for the right session.
+
 ## [0.3.0] — 2026-11-29
 
 ### Added

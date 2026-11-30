@@ -69,6 +69,14 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Read power saver"
 
+[node name="SessionRow" type="HBoxContainer" parent="Margin/Layout"]
+layout_mode = 2
+
+[node name="SessionMonitorButton" type="Button" parent="Margin/Layout/SessionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Start session monitor"
+
 [node name="UriRow" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
 

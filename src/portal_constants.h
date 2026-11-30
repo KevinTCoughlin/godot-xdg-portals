@@ -19,6 +19,7 @@ inline constexpr const char *GAME_MODE_DAEMON_BUS_NAME = "com.feralinteractive.G
 
 inline constexpr const char *IFACE_PROPERTIES = "org.freedesktop.DBus.Properties";
 inline constexpr const char *IFACE_REQUEST = "org.freedesktop.portal.Request";
+inline constexpr const char *IFACE_SESSION = "org.freedesktop.portal.Session";
 inline constexpr const char *IFACE_GAME_MODE = "org.freedesktop.portal.GameMode";
 inline constexpr const char *IFACE_INHIBIT = "org.freedesktop.portal.Inhibit";
 inline constexpr const char *IFACE_POWER_PROFILE_MONITOR = "org.freedesktop.portal.PowerProfileMonitor";
@@ -39,6 +40,9 @@ inline constexpr unsigned int CONNECT_TIMEOUT_MS = 5000;
 // After giving up, how long connect_bus() waits for the cancelled attempt to
 // report back before abandoning it.
 inline constexpr unsigned int CONNECT_CANCEL_GRACE_MS = 250;
+
+// Every org.freedesktop.portal.Session object lives under this prefix.
+inline constexpr const char *PORTAL_SESSION_PATH_PREFIX = "/org/freedesktop/portal/desktop/session/";
 
 // org.freedesktop.portal.OpenURI.SchemeSupported was added in interface
 // version 5.

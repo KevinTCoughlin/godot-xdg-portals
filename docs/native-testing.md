@@ -57,6 +57,11 @@ It exercises the parts of the native layer that need no human:
 - `Request.Response` delivery for both `Inhibit` and `OpenURI`, including that a
   non-zero response code is forwarded as `CANCELLED` rather than assumed
   successful;
+- session monitoring: `CreateMonitor` with a predicted session path, the
+  first `StateChanged` arriving before the Response that names its session
+  (in the `immediate` pass), a query-end the facade acknowledges on its own
+  (the fixture sends `ENDING` only after a `QueryEndResponse` naming that
+  session), and `Session.Close`;
 - `Notification.ActionInvoked` delivery and payload conversion, including byte
   arrays and integer-keyed dictionaries;
 - tearing an instance down while its call is still in flight;
@@ -138,6 +143,8 @@ shows exactly what the portal answered.
 | 14 | Quit the demo while an inhibition is active. | The inhibition is released with the process; no stuck idle-inhibitor remains. |
 | 15 | `systemctl --user restart xdg-desktop-portal` while the demo runs, with an inhibition already granted and GameMode requested. | No crash. While the name is unowned, capabilities drop on their own (no multi-second stall). They refresh when the new instance appears. A request pending across the restart completes with `other`, and the granted inhibition completes again with `other` (the handle is dead; the session inhibitor may stay — on GNOME `xdg-desktop-portal-gtk` keeps it, see #53). Power-saver changes are still reported. GameMode stays registered: it is held by `gamemoded`, and querying still says `registered`. |
 | 16 | *Request GameMode*, then `systemctl --user restart gamemoded` while the demo runs (outside a Flatpak). | Querying GameMode says `registered` again shortly after the restart: the facade registers its hold with the new daemon. After *Release GameMode* first, the restart registers nothing. Inside a Flatpak the daemon's name is not visible and the hold is not re-taken. |
+| 17 | *Start session monitor*, then lock the screen and unlock it. | `session_monitor_changed: true`, then `screensaver_changed` `true` on lock and `false` on unlock. `session_state_changed: RUNNING` on a version 3 portal. |
+| 18 | With the monitor active, start a logout and cancel it from the desktop's confirmation dialog. | `session_state_changed: QUERY_END` and back to `RUNNING`. The logout is not held up waiting for the demo: the facade acknowledged the query. |
 
 If a check fails, `XDG_PORTALS_DEBUG=1` traces subscriptions, async replies and
 incoming responses on stderr.

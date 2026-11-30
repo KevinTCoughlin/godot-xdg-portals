@@ -154,6 +154,68 @@ The returned handle remains the identifier in `request_completed` and
 belongs to (`"x11:<hex xid>"` or `"wayland:<handle>"`). An empty string means
 "no parent", which is correct for a fullscreen game.
 
+## Session monitoring
+
+```gdscript
+func start_session_monitor(parent_window: String = "") -> bool
+func stop_session_monitor() -> bool
+func is_session_monitor_active() -> bool
+func is_screensaver_active() -> Variant   # true, false, or null
+func get_session_state() -> SessionState
+```
+
+Built on `org.freedesktop.portal.Inhibit.CreateMonitor` (interface version 2+)
+and its `StateChanged` signal. It is opt-in, because the portal creates a
+session object for it.
+
+`start_session_monitor()` returns `false` when inhibition is unavailable, the
+portal is older than `SESSION_MONITOR_MIN_VERSION` (`2`), or the request could
+not be started. Otherwise the monitor becomes active asynchronously, and
+`session_monitor_changed(true)` announces it. The request behind it is not
+reported on `request_completed`. Calling it again while the monitor is active
+or starting returns `true` and starts nothing.
+
+While active, the monitor reports two things:
+
+- `screensaver_changed(active)` when the screensaver turns on or off. This is
+  how a game stops running behind a locked screen.
+- `session_state_changed(state)` when the session moves between `RUNNING`,
+  `QUERY_END` and `ENDING`. Portals older than `SESSION_STATE_MIN_VERSION`
+  (`3`) report the screensaver only, so the state then stays `UNKNOWN`.
+
+The getters return `null` and `SessionState.UNKNOWN` until the portal has said,
+and again once the monitor stops. A key the portal leaves out of a
+`StateChanged` keeps its last value. It is never read as `false`.
+
+`QUERY_END` means the session is asking whether it may end. The facade
+acknowledges the query with `QueryEndResponse` once every handler of
+`session_state_changed` has returned. A handler that needs to delay the logout
+asks for a logout inhibition first, then saves afterwards. The portal expects
+the acknowledgement within a second:
+
+```gdscript
+var _save_inhibit := ""
+
+func _on_session_state_changed(state: DesktopServices.SessionState) -> void:
+    if state == DesktopServices.SessionState.QUERY_END and has_unsaved_progress():
+        _save_inhibit = DesktopServices.inhibit(DesktopServices.InhibitFlags.LOGOUT, "Saving")
+        save_game.call_deferred()   # close_request(_save_inhibit) when done
+```
+
+The monitor follows the portal:
+
+- **The portal service goes away:** the session dies with it, and
+  `session_monitor_changed(false)` fires.
+- **A new instance appears:** the monitor is asked of it, and becomes active
+  again when that instance answers.
+- **The portal closes the session itself** (`Session::Closed`), or refuses the
+  request: this emits `portal_error`, and the monitor is not asked for again.
+
+`stop_session_monitor()` closes the session with
+`org.freedesktop.portal.Session.Close`. It returns `false` when there was
+nothing to stop, or when the portal refused to close it. Either way nothing
+more is reported.
+
 ## PowerProfileMonitor
 
 ```gdscript
@@ -242,6 +304,9 @@ attaches one of its own.
 | `power_saver_changed` | `enabled: bool` | The desktop's power-saver state changes. |
 | `request_completed` | `handle: String, response: int, results: Dictionary` | An interactive request finishes. |
 | `notification_action_invoked` | `id: String, action: String, parameters: Array` | The user activates a notification action. |
+| `session_monitor_changed` | `active: bool` | The session monitor becomes active, or stops: on request, when the portal closes it, or when the portal goes away. |
+| `screensaver_changed` | `active: bool` | The screensaver turns on or off, while the session monitor is active. |
+| `session_state_changed` | `state: SessionState` | The session changes state, while the session monitor is active. A `QUERY_END` is acknowledged after the handlers return. |
 | `portal_error` | `context: String, message: String` | A call fails or is rejected. `context` names the D-Bus member, e.g. `"OpenURI.OpenURI"`. |
 
 If an interactive call fails outright, or the portal service exits or is
@@ -264,11 +329,12 @@ enum GameModeStatus {
 enum Response { SUCCESS = 0, CANCELLED = 1, OTHER = 2 }
 enum NotificationPriority { LOW = 0, NORMAL = 1, HIGH = 2, URGENT = 3 }
 enum Capability { GAME_MODE, INHIBIT, POWER_PROFILE_MONITOR, OPEN_URI, NOTIFICATION }
+enum SessionState { UNKNOWN = 0, RUNNING = 1, QUERY_END = 2, ENDING = 3 }
 ```
 
 Constants: `INHIBIT_FLAGS_MASK` (`15`), `INTERFACE_NAMES` (`Capability` → portal
 interface name — descriptive only; see above), `SCHEME_SUPPORTED_MIN_VERSION`
-(`5`).
+(`5`), `SESSION_MONITOR_MIN_VERSION` (`2`), `SESSION_STATE_MIN_VERSION` (`3`).
 
 `Response` values match the portal's own response codes, so `SUCCESS` is `0` and
 anything non-zero means the request did not do what was asked.

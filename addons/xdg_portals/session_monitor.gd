@@ -1,0 +1,233 @@
+# SPDX-FileCopyrightText: 2026 Kevin Coughlin
+#
+# SPDX-License-Identifier: MIT
+class_name DesktopServicesSessionMonitor
+extends RefCounted
+
+## State machine behind [method DesktopServices.start_session_monitor].
+##
+## Game code never uses this directly: the facade owns one, feeds it the
+## backend's signals and forwards what it emits. It exists so the monitor's
+## lifecycle — a request whose Response may lose the race with the first
+## [code]StateChanged[/code], a session that dies with the portal, a query-end
+## that must be acknowledged after the game had its say — is in one place.
+##
+## States are the portal's [code]session-state[/code] codes, which are also the
+## values of [enum DesktopServices.SessionState].
+
+signal active_changed(active: bool)
+signal screensaver_changed(active: bool)
+signal session_state_changed(state: int)
+signal error(context: String, message: String)
+
+const STATE_UNKNOWN := 0
+const STATE_RUNNING := 1
+const STATE_QUERY_END := 2
+const STATE_ENDING := 3
+
+## Response codes, as [enum DesktopServices.Response] numbers them.
+const _RESPONSE_SUCCESS := 0
+const _RESPONSE_CANCELLED := 1
+
+## Most [code]StateChanged[/code] signals held while the request that names
+## their session is still pending.
+const _MAX_EARLY_STATES := 8
+
+## Set by the facade whenever its backend changes.
+var backend: DesktopServicesBackend = null
+## Mirrors the facade's view of the portal bus name. While it is unowned,
+## nothing is called: a call would block, or activate a restarting portal.
+var portal_owned: bool = true
+
+## Whether the game asked for a monitor and has not stopped it. Survives a
+## portal restart, so the monitor follows the new instance.
+var _wanted: bool = false
+var _parent_window: String = ""
+## The pending [code]CreateMonitor[/code] request, or empty.
+var _request: String = ""
+## The active monitoring session, or empty.
+var _session: String = ""
+## Requests for a monitor that was stopped or lost before they finished. A
+## session one of them still creates is closed on arrival.
+var _abandoned: Dictionary = {}
+## [code]StateChanged[/code] arguments that arrived before the Response naming
+## their session. The portal may send them in either order.
+var _early: Array = []
+var _screensaver: Variant = null
+var _state: int = STATE_UNKNOWN
+
+
+func is_active() -> bool:
+	return not _session.is_empty()
+
+
+func get_screensaver_active() -> Variant:
+	return _screensaver
+
+
+func get_state() -> int:
+	return _state
+
+
+## [param can_monitor] is whether the backend can serve a monitor right now.
+func start(parent_window: String, can_monitor: bool) -> bool:
+	if not can_monitor:
+		return false
+	_wanted = true
+	_parent_window = parent_window
+	if is_active() or not _request.is_empty():
+		return true
+	return _create()
+
+
+func stop() -> bool:
+	var had_monitor := _wanted or is_active() or not _request.is_empty()
+	_wanted = false
+	_abandon_request()
+	var session := _session
+	_end()
+	if session.is_empty():
+		return had_monitor
+	if not portal_owned:
+		# The session died with the old instance.
+		return true
+	return backend.close_session(session)
+
+
+## Closes the monitor before [member backend] is replaced or shut down. The
+## next backend starts without one: like a GameMode hold, a session belongs to
+## the backend that made it.
+func drop() -> void:
+	var session := _session
+	_wanted = false
+	_request = ""
+	_abandoned.clear()
+	_early.clear()
+	_end()
+	if not session.is_empty() and portal_owned and backend != null:
+		backend.close_session(session)
+
+
+## Returns true when [param handle] was a monitor request, which is then not a
+## public [signal DesktopServices.request_completed].
+func handle_request_completed(handle: String, response: int, results: Dictionary) -> bool:
+	if not handle.is_empty() and handle == _request:
+		_request = ""
+		_on_created(response, results)
+		return true
+	if _abandoned.has(handle):
+		_abandoned.erase(handle)
+		var orphan := str(results.get("session_handle", ""))
+		if response == _RESPONSE_SUCCESS and not orphan.is_empty() and portal_owned:
+			backend.close_session(orphan)
+		return true
+	return false
+
+
+func handle_state_changed(session: String, screensaver_active: Variant, portal_state: int) -> void:
+	if session.is_empty():
+		return
+	if session == _session:
+		_apply(session, screensaver_active, portal_state)
+		return
+	# A new session's first state may beat the Response that names it. Hold a
+	# few until then; anything else is another client's.
+	if not _request.is_empty() and _early.size() < _MAX_EARLY_STATES:
+		_early.append([session, screensaver_active, portal_state])
+
+
+func handle_session_closed(session: String) -> void:
+	if session.is_empty() or session != _session:
+		return
+	# Closed by the portal on purpose: asking again would only be refused.
+	_wanted = false
+	_end()
+	error.emit("Session.Closed", "The portal closed the session monitor.")
+
+
+## The portal bus name lost its owner. The session died with it; the monitor
+## stays wanted.
+func handle_portal_lost() -> void:
+	_abandon_request()
+	_end()
+
+
+## A new portal instance is up. Any session belonged to the old one, so it is
+## reported ended (a replacement without a gap never reported the old one
+## gone), and a monitor still wanted is asked of the new instance.
+func handle_portal_appeared(can_monitor: bool) -> void:
+	_abandon_request()
+	_end()
+	if _wanted and can_monitor:
+		_create()
+
+
+func _create() -> bool:
+	var handle: String = backend.create_inhibit_monitor(_parent_window)
+	if handle.is_empty():
+		_wanted = false
+		return false
+	_request = handle
+	return true
+
+
+## Forgets the pending request without cancelling it: a session it still
+## creates is closed when its Response arrives.
+func _abandon_request() -> void:
+	if not _request.is_empty():
+		_abandoned[_request] = true
+		_request = ""
+	_early.clear()
+
+
+## Clears the active session and every state it reported, and announces it.
+func _end() -> void:
+	var was_active := is_active()
+	_session = ""
+	_screensaver = null
+	_state = STATE_UNKNOWN
+	if was_active:
+		active_changed.emit(false)
+
+
+func _on_created(response: int, results: Dictionary) -> void:
+	var early := _early
+	_early = []
+	var session := str(results.get("session_handle", "")) if response == _RESPONSE_SUCCESS else ""
+	if session.is_empty():
+		match response:
+			_RESPONSE_SUCCESS:
+				_wanted = false
+				error.emit("Inhibit.CreateMonitor", "The portal answered without a session handle.")
+			_RESPONSE_CANCELLED:
+				_wanted = false
+				error.emit("Inhibit.CreateMonitor", "The session monitor was refused.")
+			# OTHER is how a request ends when the portal goes away first; the
+			# monitor is wanted still, and the next instance is asked for it.
+		return
+	_session = session
+	active_changed.emit(true)
+	for held: Array in early:
+		if held[0] == session and _session == session:
+			_apply(session, held[1], held[2])
+
+
+func _apply(session: String, screensaver_active: Variant, portal_state: int) -> void:
+	if screensaver_active != null:
+		var active := bool(screensaver_active)
+		if _screensaver == null or bool(_screensaver) != active:
+			_screensaver = active
+			screensaver_changed.emit(active)
+	# A handler above may have stopped the monitor.
+	if _session != session:
+		return
+	if portal_state < STATE_RUNNING or portal_state > STATE_ENDING:
+		# Absent (0) or undocumented: no answer, not a change.
+		return
+	if portal_state != _state:
+		_state = portal_state
+		session_state_changed.emit(portal_state)
+	# Every query is answered, after the handlers had their chance to inhibit,
+	# and only for the session still being monitored.
+	if portal_state == STATE_QUERY_END and _session == session and portal_owned:
+		backend.inhibit_query_end_response(session)

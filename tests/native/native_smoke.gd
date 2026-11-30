@@ -67,6 +67,7 @@ func _initialize() -> void:
 			_check_notification_sync()
 			_check_teardown_mid_request()
 			await _check_async_paths()
+			await _check_session_monitor()
 		"slow-start":
 			await _check_slow_start()
 		"restart":
@@ -269,6 +270,45 @@ func _check_async_paths() -> void:
 
 	await _check_scalar_conversion()
 	await _check_power_saver_transition()
+
+
+## CreateMonitor through to Session.Close. The fake portal reports the session
+## running, then locks the screen and queries the end of the session. It sends
+## ENDING only once a QueryEndResponse names this session, so seeing ENDING
+## proves the facade acknowledged the query, to the right session, on its own.
+## In the immediate pass the first state arrives before the Response that names
+## its session.
+func _check_session_monitor() -> void:
+	var states: Array = []
+	var record := func(state: int) -> void: states.append(state)
+	_portal.session_state_changed.connect(record)
+	var completions: Array = []
+	var record_completion := func(handle: String, _r: int, _d: Dictionary) -> void:
+		completions.append(handle)
+	_portal.request_completed.connect(record_completion)
+
+	_expect(_portal.start_session_monitor(), "CreateMonitor should start")
+	var active: bool = await _portal.session_monitor_changed
+	_expect(active, "the monitor becomes active")
+	while not states.has(_portal.SessionState.ENDING):
+		await _portal.session_state_changed
+	_expect(
+		(
+			states
+			== [
+				_portal.SessionState.RUNNING,
+				_portal.SessionState.QUERY_END,
+				_portal.SessionState.ENDING,
+			]
+		),
+		"running, query end, then ending once the query is acknowledged, got %s" % [states]
+	)
+	_expect(_portal.is_screensaver_active() == true, "the screensaver state is reported")
+	_expect(completions.is_empty(), "the monitor's request is not a public completion")
+	_expect(_portal.stop_session_monitor(), "Session.Close reaches the portal")
+	_expect(not _portal.is_session_monitor_active(), "and the monitor is inactive")
+	_portal.session_state_changed.disconnect(record)
+	_portal.request_completed.disconnect(record_completion)
 
 
 ## Every GVariant type a portal can send, through ActionInvoked's `av`
