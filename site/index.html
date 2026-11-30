@@ -12,7 +12,8 @@ SPDX-License-Identifier: MIT
 <meta name="description" content="Godot 4.4+ GDExtension for XDG Desktop Portals on Linux: GameMode, idle inhibit, power-saver state, OpenURI and notifications. Flatpak-safe, MIT.">
 <link rel="canonical" href="https://kevintcoughlin.com/godot-xdg-portals/">
 <meta name="author" content="Kevin Coughlin">
-<meta name="theme-color" content="#0e1116">
+<meta name="theme-color" content="#0e1116" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="godot-xdg-portals">
 <meta property="og:url" content="https://kevintcoughlin.com/godot-xdg-portals/">
@@ -53,7 +54,7 @@ SPDX-License-Identifier: MIT
   "author": { "@type": "Person", "name": "Kevin Coughlin", "url": "https://kevintcoughlin.com/" }
 }
 </script>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23478cbf'/><path d='M9 16h11M16 11l5 5-5 5' stroke='%23fff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
 <style>
   :root {
     --bg: #0e1116;
@@ -63,12 +64,48 @@ SPDX-License-Identifier: MIT
     --text: #e6ebf2;
     --text-dim: #98a3b3;
     --accent: #5aa9e6;
+    --accent-hover: #74b8ec;
+    --accent-ink: #06121c;
     --accent-soft: rgba(90, 169, 230, 0.12);
+    --accent-line: rgba(90, 169, 230, 0.25);
+    --glow-a: rgba(90, 169, 230, 0.14);
+    --glow-b: rgba(108, 196, 138, 0.08);
     --good: #6cc48a;
     --warn: #e0a458;
+    --c-key: #c191ea;
+    --c-fn: #6cc48a;
+    --c-str: #e0a458;
+    --c-com: #6b7789;
+    --c-lit: #5aa9e6;
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, Inter, sans-serif;
     color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f8fb;
+      --bg-raised: #ffffff;
+      --bg-code: #eef2f7;
+      --border: #d8dfe8;
+      --text: #141a22;
+      --text-dim: #4f5b6b;
+      --accent: #1f6fae;
+      --accent-hover: #185d93;
+      --accent-ink: #ffffff;
+      --accent-soft: rgba(31, 111, 174, 0.08);
+      --accent-line: rgba(31, 111, 174, 0.25);
+      --glow-a: rgba(31, 111, 174, 0.10);
+      --glow-b: rgba(46, 140, 82, 0.07);
+      --good: #2e7d4f;
+      --warn: #a55f12;
+      --c-key: #7c3aad;
+      --c-fn: #2e7d4f;
+      --c-str: #9a5a10;
+      --c-com: #6b7789;
+      --c-lit: #1f6fae;
+      color-scheme: light;
+    }
   }
 
   * { box-sizing: border-box; }
@@ -94,23 +131,29 @@ SPDX-License-Identifier: MIT
     padding: clamp(3.5rem, 9vw, 6.5rem) 0 clamp(2.5rem, 6vw, 4rem);
     border-bottom: 1px solid var(--border);
     background:
-      radial-gradient(60rem 30rem at 15% -10%, rgba(90, 169, 230, 0.14), transparent 70%),
-      radial-gradient(40rem 24rem at 95% 0%, rgba(108, 196, 138, 0.08), transparent 70%);
+      radial-gradient(60rem 30rem at 15% -10%, var(--glow-a), transparent 70%),
+      radial-gradient(40rem 24rem at 95% 0%, var(--glow-b), transparent 70%);
     overflow: hidden;
   }
+
+  .brand {
+    display: flex; align-items: center; gap: .85rem;
+    margin: 0 0 1.6rem; font-weight: 650; font-size: 1.05rem;
+  }
+  .brand img { width: 48px; height: 48px; border-radius: 11px; display: block; }
 
   .eyebrow {
     display: inline-flex; align-items: center; gap: .55rem;
     font-family: var(--mono); font-size: .78rem; letter-spacing: .04em;
     color: var(--accent);
     background: var(--accent-soft);
-    border: 1px solid rgba(90, 169, 230, 0.25);
+    border: 1px solid var(--accent-line);
     border-radius: 999px; padding: .3rem .8rem;
     margin: 0 0 1.4rem;
   }
 
   h1 {
-    font-size: clamp(2.3rem, 6.2vw, 3.9rem);
+    font-size: clamp(2.2rem, 6vw, 3.8rem);
     line-height: 1.08; letter-spacing: -0.025em;
     margin: 0 0 1rem; font-weight: 700;
   }
@@ -130,10 +173,11 @@ SPDX-License-Identifier: MIT
     border: 1px solid transparent; transition: transform .12s ease, background .15s ease;
   }
   .btn:hover { transform: translateY(-1px); }
-  .btn-primary { background: var(--accent); color: #06121c; }
-  .btn-primary:hover { background: #74b8ec; }
+  .btn-primary { background: var(--accent); color: var(--accent-ink); }
+  .btn-primary:hover { background: var(--accent-hover); }
   .btn-ghost { border-color: var(--border); color: var(--text); background: var(--bg-raised); }
   .btn-ghost:hover { border-color: var(--accent); }
+  .btn svg { width: 18px; height: 18px; }
 
   .hero-note {
     margin-top: 1.5rem; font-size: .85rem; color: var(--text-dim);
@@ -150,6 +194,7 @@ SPDX-License-Identifier: MIT
     margin: 0 0 .6rem; font-weight: 650;
   }
   .section-sub { color: var(--text-dim); margin: 0 0 2.25rem; max-width: 44rem; }
+  .after { color: var(--text-dim); margin: 1.5rem 0 0; max-width: 44rem; font-size: .95rem; }
 
   /* ---------- problem / solution ---------- */
 
@@ -158,7 +203,7 @@ SPDX-License-Identifier: MIT
 
   .panel {
     background: var(--bg-raised); border: 1px solid var(--border);
-    border-radius: .75rem; padding: 1.4rem 1.5rem;
+    border-radius: .75rem; padding: 1.4rem 1.5rem; min-width: 0;
   }
   .panel h3 {
     margin: 0 0 .8rem; font-size: .82rem; text-transform: uppercase;
@@ -171,7 +216,7 @@ SPDX-License-Identifier: MIT
   .panel li:last-child { margin-bottom: 0; }
   .panel code { color: var(--text); }
 
-  /* ---------- portal grid ---------- */
+  /* ---------- signal grid ---------- */
 
   .grid { display: grid; gap: 1rem; grid-template-columns: 1fr; }
   @media (min-width: 40rem) { .grid { grid-template-columns: repeat(2, 1fr); } }
@@ -186,10 +231,7 @@ SPDX-License-Identifier: MIT
   .card h3 { margin: 0 0 .35rem; font-size: 1.06rem; font-weight: 650; }
   .card .iface {
     font-family: var(--mono); font-size: .72rem; color: var(--text-dim);
-    margin: 0 0 .7rem;
-    /* These names have no spaces; <wbr> marks the dot boundaries so they wrap
-       between segments rather than mid-word. */
-    word-break: normal; overflow-wrap: break-word;
+    margin: 0 0 .7rem; overflow-wrap: break-word;
   }
   .card p { margin: 0 0 .9rem; color: var(--text-dim); font-size: .93rem; flex: 1; }
   .card .api {
@@ -206,11 +248,11 @@ SPDX-License-Identifier: MIT
     font-family: var(--mono); font-size: .86rem; line-height: 1.7; margin: 0;
   }
   code { font-family: var(--mono); font-size: .9em; }
-  .c-key { color: #c191ea; }
-  .c-fn { color: #6cc48a; }
-  .c-str { color: #e0a458; }
-  .c-com { color: #6b7789; font-style: italic; }
-  .c-lit { color: #5aa9e6; }
+  .c-key { color: var(--c-key); }
+  .c-fn { color: var(--c-fn); }
+  .c-str { color: var(--c-str); }
+  .c-com { color: var(--c-com); font-style: italic; }
+  .c-lit { color: var(--c-lit); }
 
   .code-label {
     font-family: var(--mono); font-size: .74rem; color: var(--text-dim);
@@ -218,15 +260,20 @@ SPDX-License-Identifier: MIT
   }
   .code-block + .code-block { margin-top: 1.75rem; }
 
-  /* ---------- honesty table ---------- */
+  /* ---------- tables ---------- */
 
   .table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: .65rem; }
+  .table-scroll + .table-scroll { margin-top: 1.5rem; }
   table { border-collapse: collapse; width: 100%; font-size: .9rem; min-width: 34rem; }
-  th, td { text-align: left; padding: .75rem 1rem; border-bottom: 1px solid var(--border); }
+  table.wide { min-width: 46rem; }
+  th, td { text-align: left; padding: .75rem 1rem; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { background: var(--bg-raised); font-family: var(--mono); font-size: .76rem;
        text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); font-weight: 600; }
   tr:last-child td { border-bottom: none; }
   td code { color: var(--accent); }
+  td.num { font-family: var(--mono); }
+  tr.then td { color: var(--text-dim); }
+  .dim { color: var(--text-dim); }
 
   /* ---------- footer ---------- */
 
@@ -243,6 +290,7 @@ SPDX-License-Identifier: MIT
 
 <header class="hero">
   <div class="wrap">
+    <p class="brand"><img src="icon.svg" alt="" width="48" height="48">godot-xdg-portals</p>
     <p class="eyebrow">Godot 4.4+ &middot; GDExtension &middot; MIT</p>
     <h1>Desktop portals for<br>Godot games on <span class="tint">Linux</span>.</h1>
     <p class="lede">
@@ -252,7 +300,7 @@ SPDX-License-Identifier: MIT
     </p>
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/godot-xdg-portals">
-        <svg class="card-icon" style="width:18px;height:18px;margin:0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
         View on GitHub
       </a>
       <a class="btn btn-ghost" href="https://github.com/KevinTCoughlin/godot-xdg-portals/releases/latest">Download v0.3.0</a>

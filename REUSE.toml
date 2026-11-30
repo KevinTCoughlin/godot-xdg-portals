@@ -48,6 +48,7 @@ path = [
     "THIRD_PARTY_NOTICES.md",
     "docs/**",
     "site/og-image.png",
+    "site/.gdignore",
     ".github/**",
     ".vscode/**",
     ".zed/**",
