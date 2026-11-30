@@ -4,25 +4,21 @@ The goal is a small, boring, dependable addon. Growth is measured against one
 question: does this belong behind a *typed, mockable* Godot API, or is it
 better served by the raw portal?
 
-## 0.3.0 — current
+## 0.4.0 — current
 
 Five portal interfaces (GameMode, Inhibit, PowerProfileMonitor, OpenURI,
 Notification, with default actions and buttons) behind the `DesktopServices`
 autoload, a null backend everywhere else, an experimental macOS backend for
-power-saver state, and a mock backend for tests. The native backend follows the
-portal and gamemoded across restarts. Prebuilt Linux x86-64 and arm64 archives
-are on the releases page. CI enforces clang-format, clang-tidy,
-warnings-as-errors and gdlint, and runs the native smoke test against a fake
-portal in seven modes, also under ASan + UBSan.
+power-saver state, and a mock backend for tests. Inhibit also monitors the
+session: screen lock, and a query-end acknowledged after the game has had a
+chance to take a logout inhibition. The two desktop checklist rows for that are
+still to run on GNOME and KDE. The native backend follows the portal and
+gamemoded across restarts. Prebuilt Linux x86-64 and arm64 archives are on the
+releases page. CI enforces clang-format, clang-tidy, warnings-as-errors and
+gdlint, and runs the native smoke test against a fake portal in seven modes,
+also under ASan + UBSan.
 
-## 0.4.0 — in progress
-
-- **Inhibit session state monitoring — done.** `start_session_monitor()`
-  reports screen lock and session state, and acknowledges a query-end after the
-  game has had a chance to take a logout inhibition. It still needs the two new
-  desktop checklist rows run on GNOME and KDE.
-
-## 0.4.0 — candidates
+## 0.5.0 — candidates
 - **Godot 4.8, once it is stable.** 4.7.2 stays the production pin until then. The beta is an opt-in CI workflow, not a supported target. See issue #22.
 - **C# support for the .NET flavour of the engine.** See below; the native
   layer already works there, so this is a binding and packaging question

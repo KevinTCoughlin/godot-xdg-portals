@@ -129,9 +129,8 @@ func _on_power_saver_changed(enabled: bool) -> void:
     Engine.max_fps = 30 if enabled else 0
 ```
 
-Pause behind a locked screen, and save before a logout. This is new on
-`main` and ships in 0.4.0; it needs Inhibit version 2, or 3 for the session
-state:
+Pause behind a locked screen, and save before a logout (0.4.0 and later; it
+needs Inhibit version 2, or 3 for the session state):
 
 ```gdscript
 var _save_handle := ""
