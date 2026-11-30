@@ -52,6 +52,10 @@ exposes no way to make an arbitrary D-Bus call.
 2. Extract its `addons/xdg_portals` directory into your project's `addons/`.
 3. Enable **XDG Portals** in *Project → Project Settings → Plugins*. The plugin
    installs the `DesktopServices` autoload for you.
+4. For Windows, mobile and web export presets, add
+   `addons/xdg_portals/*.gdextension` to the exclude filter. Without it, the
+   game still runs on the null backend but logs three startup errors (see
+   [`docs/cross-platform.md`](docs/cross-platform.md#exporting-one-filter-for-windows-mobile-and-web)).
 
 The archive contains the addon (GDScript facade, backends, `.gdextension`
 descriptor), the prebuilt Linux libraries for all three targets —

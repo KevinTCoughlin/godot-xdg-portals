@@ -7,16 +7,46 @@ does not make it awkward to ship cross-platform, but it does mean the game
 decides what happens where a capability is unavailable, because only the game
 knows what it wants instead. This page is the pattern.
 
-## Exporting needs no configuration
+## Exporting: one filter for Windows, mobile and web
 
 `xdg_portals.gdextension` keys its libraries by platform, so an export carries
-only what matches its feature tags — the Linux portal bridge on Linux, the macOS
-power monitor on macOS, and nothing at all on Windows, mobile or web. Where no
+only what matches its feature tags: the Linux portal bridge on Linux, the macOS
+power monitor on macOS, and no library on Windows, mobile or web. Where no
 library matches, the facade's `ClassDB` lookup fails, the null backend is
-selected, and every call returns an honest "unavailable".
+selected, and every call returns an honest "unavailable". Linux and macOS
+presets need nothing.
 
-One addon folder, no per-platform export presets, no missing-library error, and
-nothing to strip before shipping.
+On every other platform, Godot still packs the `.gdextension` file and lists it
+among the extensions to load. That costs two things (measured with Godot 4.7.2):
+
+- The export finishes "with warnings": *No "x86_64" library found for
+  GDExtension: "res://addons/xdg_portals/xdg_portals.gdextension"*.
+- At startup the game logs three `ERROR` lines, beginning *No GDExtension
+  library found for current OS and architecture*, then runs on the null
+  backend as intended.
+
+Nothing breaks, but those errors land in players' logs and bug reports. Add
+the descriptor to that preset's exclude filter, under *Project → Export →
+Resources → Filters to exclude files/folders*:
+
+```
+addons/xdg_portals/*.gdextension
+```
+
+or in `export_presets.cfg`:
+
+```ini
+exclude_filter="addons/xdg_portals/*.gdextension"
+```
+
+The export is then clean, the game starts with no errors, and the facade picks
+the null backend exactly as before. Do not add the filter to a Linux or macOS
+preset: there it removes the native backend.
+
+The addon cannot do this for you. An export plugin can skip the descriptor
+file, but the export's extension list still names it, so the game logs three
+errors anyway (*Error loading GDExtension configuration file*, and so on).
+Only the preset's filter removes both.
 
 ## Branch on capability, never on platform
 
