@@ -8,6 +8,15 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- `docs/cross-platform.md` said a Windows, mobile or web export needs no
+  configuration and logs no missing-library error. With Godot 4.7.2 the export
+  warns and the game logs three startup errors before falling back to the null
+  backend. The page and the README's install steps now say to add
+  `addons/xdg_portals/*.gdextension` to those presets' exclude filter, which
+  makes the export and the startup clean.
+
 ## [0.4.0] — 2026-11-29
 
 ### Added
