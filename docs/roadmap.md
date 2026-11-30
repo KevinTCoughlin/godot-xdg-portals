@@ -4,21 +4,19 @@ The goal is a small, boring, dependable addon. Growth is measured against one
 question: does this belong behind a *typed, mockable* Godot API, or is it
 better served by the raw portal?
 
-## 0.2.1 — current
+## 0.3.0 — current
 
 Five portal interfaces (GameMode, Inhibit, PowerProfileMonitor, OpenURI,
-Notification) behind the `DesktopServices` autoload, a null backend everywhere
-else, an experimental macOS backend for power-saver state, and a mock backend for
-tests. Prebuilt Linux x86-64 and arm64 archives are on the releases page. CI
-enforces clang-format, clang-tidy, warnings-as-errors and gdlint, and runs the
-native smoke test against a fake portal in five modes, also under ASan + UBSan.
+Notification, with default actions and buttons) behind the `DesktopServices`
+autoload, a null backend everywhere else, an experimental macOS backend for
+power-saver state, and a mock backend for tests. The native backend follows the
+portal and gamemoded across restarts. Prebuilt Linux x86-64 and arm64 archives
+are on the releases page. CI enforces clang-format, clang-tidy,
+warnings-as-errors and gdlint, and runs the native smoke test against a fake
+portal in seven modes, also under ASan + UBSan.
 
-## 0.3.0 — candidates
+## 0.4.0 — candidates
 
-- **Notification buttons and default actions.** Done.
-  `add_notification()` takes a default action and
-  `DesktopServicesNotificationButton` values (a label and an action). No
-  target: that would be an arbitrary variant.
 - **Inhibit session state monitoring.** `org.freedesktop.portal.Inhibit` also
   offers `CreateMonitor` and the `StateChanged` signal for
   screensaver-active/session-running state. Useful for pausing on lock.
