@@ -43,8 +43,9 @@ traffic. A disappearance is not probed. The name is unowned, and a call then
 would block for the synchronous timeout and D-Bus-activate a service the
 session is already restarting. The facade drops every cached capability
 instead, emits `capabilities_changed`, and `has_capability()` is false until a
-new owner appears. `close_request()` fails the same way: the inhibition was
-already reported ended when the name was lost.
+new owner appears. `close_request()` fails the same way: the handle was
+already reported dead when the name was lost. That report does not mean the
+session dropped its inhibitor.
 
 ## GameMode
 
@@ -133,20 +134,22 @@ user-switch (see [`compatibility.md`](compatibility.md#desktop-support)). Treat
 the result as "what can be requested here", never as "what will happen".
 
 `inhibit()` returns immediately with a request handle — the portal's eventual
-answer arrives on `request_completed`. The inhibition stays in effect until the
-handle is closed with `close_request()` (which calls
-`org.freedesktop.portal.Request.Close`), the application exits, or the portal
-service exits or is replaced. That last case emits `request_completed` again
-for the same handle with `Response.OTHER` (and a `portal_error`): the handle
-is dead — `close_request()` is not needed and would fail. Do not assume the
-session dropped the inhibition. The portal's backend holds it, not the
-service that restarted, and a backend that keeps running can keep it: on
-GNOME, `xdg-desktop-portal-gtk` releases an inhibition only when the request
-is closed, so one that lost its handle this way stays until that backend or
-the session ends
+answer arrives on `request_completed`. While the portal that granted the
+inhibition is still running, it stays in effect until the handle is closed
+with `close_request()` (which calls `org.freedesktop.portal.Request.Close`)
+or the application exits.
+
+If that portal service exits or is replaced, the same handle completes again
+with `Response.OTHER` (and a `portal_error`). The handle is dead.
+`close_request()` is not needed and would fail: the request object went with
+the old portal, so `Request.Close` has nothing to reach. That does not drop
+the session inhibitor. The portal's backend holds it, and one that keeps
+running may keep it after the handle is dead and after the game exits. On
+GNOME it stays until `xdg-desktop-portal-gtk` restarts or the session ends
 ([#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)).
 Calling `inhibit()` again there adds a second inhibition; it does not replace
 the first.
+
 The returned handle remains the identifier in `request_completed` and
 `close_request()` even if the portal returns a different internal object path.
 
@@ -314,8 +317,8 @@ replaced before answering, the addon still emits `request_completed` for its
 handle with `Response.OTHER` (and a `portal_error` saying why), so a caller
 waiting on a handle is never stranded. An inhibit that had already succeeded
 emits `request_completed` a second time, with `Response.OTHER`, when that
-happens: the first emission granted the inhibition, and the second says it
-has ended.
+happens. The first emission granted the inhibition. The second says the
+handle is dead; the session inhibitor may outlive it.
 
 ## Enums
 

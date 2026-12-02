@@ -179,10 +179,12 @@ portal's well-known name as their sender, so GLib follows whichever process owns
 it: a portal that was slow or absent at startup, or that restarts, is still
 heard. When the name's owner goes away or changes, pending requests are failed
 as above, and an Inhibit that had already succeeded is completed again with
-`Response.OTHER` — the request object went with that instance, so the caller's
-handle must not keep looking live. That says nothing about the session's own
-inhibitor: the portal's backend holds it, and one that outlives the restart
-can keep it (`xdg-desktop-portal-gtk` does; see
+`Response.OTHER`. The handle is dead: the request object went with that
+instance, and `Request.Close` has nothing to reach. That says nothing about
+the session inhibitor. The portal's backend holds it, and one that outlives
+the restart may keep it after the handle is dead and after the game exits.
+On GNOME, `xdg-desktop-portal-gtk` keeps it until that process restarts or
+the session ends (see
 [#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)). The cached interface versions are dropped,
 and the power-saver state is marked unknown and re-read from the new owner.
 A `PropertiesChanged` that invalidates `power-saver-enabled` without carrying
