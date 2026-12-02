@@ -418,13 +418,15 @@ func release_game_mode(pid: int = 0) -> bool:
 ## while explaining why with [param reason].
 ##
 ## Returns the request handle to pass to [method close_request], or an empty
-## string when the request could not be started. The inhibition stays active
-## until the handle is closed, the application exits, or the portal service
-## exits or is replaced. That last case emits [signal request_completed] again
-## for the same handle with [enum Response] [code]OTHER[/code]: the handle is
-## dead and cannot be closed. The session may still hold the inhibition. The
-## portal's backend owns it, and on GNOME it stays until that backend or the
-## session ends, so calling this again there adds a second one.
+## string when the request could not be started. While the portal that granted
+## it is still running, the inhibition stays active until the handle is closed
+## or the application exits. If that portal exits or is replaced,
+## [signal request_completed] fires again for the same handle with
+## [enum Response] [code]OTHER[/code]: the handle is dead, and
+## [method close_request] has nothing to reach. The session inhibitor may
+## outlive that handle, including after this process exits. On GNOME it stays
+## until [code]xdg-desktop-portal-gtk[/code] restarts or the session ends, so
+## calling this again adds a second inhibition and does not replace the first.
 func inhibit(flags: int, reason: String, parent_window: String = "") -> String:
 	if not has_capability(Capability.INHIBIT):
 		return ""
@@ -462,8 +464,9 @@ func get_supported_inhibit_flags() -> int:
 ## cancelling it if it is still pending.
 func close_request(handle: String) -> bool:
 	# An unowned name makes Close block for the sync timeout and can activate
-	# a portal the session is already restarting. The inhibition, if any, was
-	# already reported ended when the name was lost.
+	# a portal the session is already restarting. The handle, if any, was
+	# already reported dead when the name was lost. Request.Close has nothing
+	# to reach, which does not drop a session inhibitor the backend kept.
 	if handle.is_empty() or not is_available() or not _portal_name_owned:
 		return false
 	return _backend.close_request(handle)

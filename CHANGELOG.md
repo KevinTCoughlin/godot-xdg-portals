@@ -10,6 +10,11 @@ Before 1.0 the public API may change in a minor release.
 
 ### Fixed
 
+- When `xdg-desktop-portal` exits or is replaced after `inhibit()`
+  succeeded, the request handle is dead (`Response.OTHER`) and
+  `Request.Close` has nothing to reach. The session inhibitor may outlive
+  that handle. On GNOME it stays after the game exits, until
+  `xdg-desktop-portal-gtk` restarts or the session ends (#53).
 - `docs/cross-platform.md` said a Windows, mobile or web export needs no
   configuration and logs no missing-library error. With Godot 4.7.2 the export
   warns and the game logs three startup errors before falling back to the null
