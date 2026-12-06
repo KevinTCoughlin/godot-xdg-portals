@@ -42,18 +42,22 @@ namespace xdg_portals {
 //   * Non-interactive calls (property reads, GameMode, Notification, Request
 //     .Close, Session.Close, QueryEndResponse) are bounded by
 //     SYNC_CALL_TIMEOUT_MS.
-//   * Interactive calls (Inhibit, CreateMonitor, OpenURI) predict their request handle and are
-//     issued asynchronously. One subscription to every
+//   * Request calls (Inhibit, CreateMonitor, OpenURI) predict their request
+//     handle and are issued asynchronously. One subscription to every
 //     `org.freedesktop.portal.Request::Response` from the portal routes each
 //     Response to its request by object path. They never block the caller.
+//     Inhibit and CreateMonitor show no UI, so their Response is due within
+//     REQUEST_DEADLINE_MS. OpenURI may wait on the user and has no deadline.
 //
 // A request always completes: with the portal's Response, or locally with
-// RESPONSE_OTHER (2) when the call fails or the portal goes away first. A call
-// whose reply timed out may still be granted; a late success is closed, not
-// reported, so OTHER never leaves anything held. An
-// Inhibit that had already succeeded is completed again the same way if that
-// portal instance exits: the inhibition died with it, and the caller must be
-// told rather than left holding a dead handle.
+// RESPONSE_OTHER (2) when the call fails, its reply times out, a non-
+// interactive request misses its deadline, or the portal goes away first.
+// Giving up on a request closes its Request object and stops tracking it once
+// the portal confirms the close. A late success that still arrives is closed,
+// not reported, so OTHER never leaves anything held. An Inhibit that had
+// already succeeded is completed again the same way if that portal instance
+// exits: the inhibition died with it, and the caller must be told rather than
+// left holding a dead handle.
 class XdgPortalNative : public godot::RefCounted {
 	// The macro body is godot-cpp's; its generated casts are not ours to restyle.
 	GDCLASS(XdgPortalNative, godot::RefCounted) // NOLINT(misc-const-correctness,modernize-use-auto)
@@ -126,10 +130,19 @@ private:
 		// An Inhibit request answered with success stays open, holding the
 		// inhibition, until it is closed; it is no longer pending.
 		bool answered = false;
-		// The call's reply timed out, and the caller was told OTHER. The
-		// portal may still have taken the call, so the request stays routed:
-		// whatever a late success grants is released, never reported.
+		// The addon gave up on it (its call's reply timed out, or it missed its
+		// deadline) and the caller was told OTHER. Request.Close has been sent.
+		// Until the portal confirms that close, or `forget_at_us` passes, the
+		// request stays routed: whatever a late success grants is released,
+		// never reported.
 		bool abandoned = false;
+		// Monotonic time (g_get_monotonic_time) at which an unanswered
+		// non-interactive request is given up. 0 for an interactive request,
+		// which waits on the user for as long as the user takes.
+		gint64 deadline_us = 0;
+		// Monotonic time at which an abandoned request whose close the portal
+		// never confirmed is closed once more and forgotten.
+		gint64 forget_at_us = 0;
 	};
 
 	// A Response that arrived for a path no request claims yet. It can only be
@@ -157,6 +170,10 @@ private:
 	guint session_closed_subscription = 0;
 	guint portal_name_watch = 0;
 	guint game_mode_daemon_watch = 0;
+	// Attached while any request has a deadline or is waiting to be
+	// forgotten; it removes itself when none is left. Not owned: the context
+	// holds the only reference.
+	GSource *request_sweep = nullptr;
 	// Whether the GameMode daemon's name has been reported at least once, and
 	// its owner then. Empty means unowned.
 	bool game_mode_daemon_seen = false;
@@ -217,9 +234,10 @@ private:
 	std::vector<int> read_interface_versions(const std::vector<const char *> &p_interfaces);
 	int read_interface_version(const char *p_interface);
 
-	// Predicts the handle for the next interactive request and registers it, so
-	// a Response is routed to it however early it arrives.
-	godot::String begin_request(godot::String &r_token, const char *p_context);
+	// Predicts the handle for the next request and registers it, so a Response
+	// is routed to it however early it arrives. `p_interactive` is false for a
+	// request that shows no UI, which then gets a deadline.
+	godot::String begin_request(godot::String &r_token, const char *p_context, bool p_interactive);
 	// Fires an interactive call. On failure the request is completed locally with
 	// RESPONSE_OTHER so callers are never left waiting forever.
 	void call_portal_async(const char *p_interface, const char *p_method, GVariant *p_params,
@@ -233,6 +251,21 @@ private:
 	// Closes, without waiting, what a late success granted to an abandoned
 	// request: the Request object, and the session it names if any. Worker only.
 	void release_abandoned(const godot::String &p_path, const godot::Dictionary &p_results);
+	// Marks a request given up on. It stays routed until the portal confirms
+	// the close that send_abandon_close() sends, or until REQUEST_DEADLINE_MS
+	// from now. Called with state_mutex held.
+	static void abandon_locked(Request &p_request, gint64 p_now_us);
+	// Sends Request.Close for a request given up on, at its current path; a
+	// confirmed close forgets it. Worker only, without state_mutex.
+	void send_abandon_close(const godot::String &p_handle);
+	// Request.Close on `p_path`, flagged no-reply-expected. Worker only.
+	void close_request_path_no_reply(const godot::String &p_path);
+	// Starts the sweep that enforces deadlines, if it is not running. Worker only.
+	void arm_request_sweep();
+	// Gives up on every request past its deadline, and forgets every abandoned
+	// request whose close was never confirmed. Returns whether any request is
+	// still waiting on the sweep. Worker only.
+	bool sweep_requests();
 	// Reports the portal name's new state as `portal_presence_changed`, then
 	// completes every unanswered request with RESPONSE_OTHER, and every Inhibit
 	// that had already succeeded as well: that inhibition is no longer held.
@@ -278,6 +311,8 @@ private:
 	static void on_game_mode_daemon_vanished(GDBusConnection *p_connection, const gchar *p_name,
 			gpointer p_user_data);
 	static void on_request_call_finished(GObject *p_source, GAsyncResult *p_result, gpointer p_user_data);
+	static void on_abandon_close_finished(GObject *p_source, GAsyncResult *p_result, gpointer p_user_data);
+	static gboolean on_request_sweep(gpointer p_user_data);
 	static void on_power_saver_read(GObject *p_source, GAsyncResult *p_result, gpointer p_user_data);
 };
 

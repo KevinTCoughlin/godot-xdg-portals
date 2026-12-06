@@ -8,6 +8,36 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- **`request_completed(OTHER)` after a portal restart now follows
+  `capabilities_changed`, and that order is guaranteed.** When
+  `xdg-desktop-portal` exits or is replaced, the facade updates its
+  capabilities first: dropped while the name is unowned, re-read from the
+  new instance once one takes it. Only then does each request the change
+  ended complete with `Response.OTHER`. A handler that retries on `OTHER`
+  therefore reaches the restarted portal, or fails locally while there is
+  none, instead of calling into the instance that just went away. Before
+  this release the `OTHER`s came first.
+- **A request that shows no UI and never gets an answer now fails after
+  10 seconds.** `xdg-desktop-portal` sends no Response to an `inhibit()`
+  whose every bit the permission store denies, so `request_completed`
+  never fired for it. `Inhibit` and the session monitor's `CreateMonitor`
+  now have a deadline of `REQUEST_DEADLINE_MS` (10 s, in
+  `src/portal_constants.h`): past it the request completes with
+  `Response.OTHER` and a `portal_error`, the extension closes its portal
+  Request object, and stops tracking it. For the session monitor this
+  reads as a failure, like any other. `open_uri()` can show a chooser and
+  waits on the user, so it has no deadline.
+- **A request the extension gives up on is closed, not kept.** The
+  2-second call timeout and the new deadline both send
+  `org.freedesktop.portal.Request.Close` for the request and forget it
+  once the portal confirms. If the Request object does not exist yet (the
+  portal is still handling the call), it stays routed for one more
+  deadline, so a grant that arrives late is still released, then is closed
+  once more and forgotten. Abandoned requests no longer accumulate for the
+  life of the process.
+
 ### Fixed
 
 - **An inhibition granted after its call timed out is released.** When the
@@ -18,7 +48,8 @@ Before 1.0 the public API may change in a minor release.
   request now stays routed, and a late success is closed by the extension
   instead of being reported. The same applies to `OpenURI` and to the
   session monitor's `CreateMonitor`, whose late session is closed too. The
-  native smoke test has a `slow-reply` mode for this.
+  native smoke test has a `slow-reply` mode for this, and a `never-answer`
+  mode for requests the portal never answers.
 - **A session monitor the running portal fails is reported.** When
   `CreateMonitor` ended with response 2 (`OTHER`) while the portal stayed
   up, for instance because its backend could not start a monitor, the

@@ -32,6 +32,21 @@ inline constexpr const char *PROP_POWER_SAVER_ENABLED = "power-saver-enabled";
 // service can never stall a game frame indefinitely.
 inline constexpr int SYNC_CALL_TIMEOUT_MS = 2000;
 
+// How long a request that shows no UI (Inhibit, CreateMonitor) may go without
+// a Response, counted from the call. The portal never answers some of them:
+// xdg-desktop-portal sends no Response to an Inhibit whose every bit the
+// permission store denies. Past this the request completes with OTHER, its
+// Request object is closed, and it is no longer tracked. Requests that can
+// show a dialog (OpenURI) wait on the user and get no deadline. An abandoned
+// request whose Request.Close the portal never confirmed is forgotten this
+// long after it was given up.
+inline constexpr int REQUEST_DEADLINE_MS = 10000;
+static_assert(REQUEST_DEADLINE_MS > SYNC_CALL_TIMEOUT_MS,
+		"a request's call must time out before its deadline");
+
+// How often the deadline sweep runs while any request is waiting on it.
+inline constexpr unsigned int REQUEST_SWEEP_INTERVAL_MS = 250;
+
 // Connecting to the session bus (authentication and Hello) is allowed longer:
 // on a cold login the bus may be busy activating services. connect_bus()
 // connects asynchronously and gives up after this long.

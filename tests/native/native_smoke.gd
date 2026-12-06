@@ -18,6 +18,19 @@ extends SceneTree
 
 const TIMEOUT_SECONDS := 15.0
 
+## The never-answer pass waits out REQUEST_DEADLINE_MS (src/portal_constants.h)
+## and the fixture's late grant after it.
+const NEVER_ANSWER_TIMEOUT_SECONDS := 30.0
+
+## REQUEST_DEADLINE_MS in src/portal_constants.h, and how late past it a
+## missed deadline may be reported: the sweep runs every 250 ms, plus slack
+## for a loaded CI machine.
+const REQUEST_DEADLINE_MSEC := 10000
+const DEADLINE_SLACK_MSEC := 1000
+
+## LATE_GRANT_MS in tests/native/fake_portal.c.
+const LATE_GRANT_MSEC := 11500
+
 ## The bus connection must give up within this long against a bus that never
 ## answers: CONNECT_TIMEOUT_MS in src/portal_constants.h, plus slack for a
 ## loaded CI machine.
@@ -37,7 +50,9 @@ func _initialize() -> void:
 		_mode = "default"
 	print("native smoke mode: %s" % _mode)
 
-	var watchdog: SceneTreeTimer = create_timer(TIMEOUT_SECONDS)
+	var watchdog: SceneTreeTimer = create_timer(
+		NEVER_ANSWER_TIMEOUT_SECONDS if _mode == "never-answer" else TIMEOUT_SECONDS
+	)
 	watchdog.timeout.connect(_on_timeout)
 
 	if not ClassDB.class_exists(&"XdgPortalNative"):
@@ -79,6 +94,8 @@ func _initialize() -> void:
 			_check_stale_power_read()
 		"slow-reply":
 			await _check_slow_reply()
+		"never-answer":
+			await _check_never_answer()
 		_:
 			_fail("unknown smoke mode '%s'" % _mode)
 	_finish()
@@ -472,6 +489,14 @@ func _check_restart() -> void:
 
 	_saw_capability_refresh = false
 	_portal.capabilities_changed.connect(_on_capabilities_refreshed)
+	# The public order: capabilities_changed, then the OTHERs the loss caused,
+	# so a handler that retries on OTHER sees the state after the change.
+	var events: Array = []
+	var record_caps := func() -> void: events.append("capabilities_changed")
+	var record_done := func(handle: String, response: int, _r: Dictionary) -> void:
+		events.append([handle, response, _portal.has_capability(_portal.Capability.INHIBIT)])
+	_portal.capabilities_changed.connect(record_caps)
+	_portal.request_completed.connect(record_done)
 
 	var uri_handle: String = _portal.open_uri("https://godotengine.org")
 	_expect(uri_handle != "", "open_uri should return a handle")
@@ -479,6 +504,18 @@ func _check_restart() -> void:
 	for _completion in 2:
 		var result: Array = await _portal.request_completed
 		lost[result[0]] = result[1]
+	_portal.capabilities_changed.disconnect(record_caps)
+	_portal.request_completed.disconnect(record_done)
+	_expect(
+		events.size() >= 3 and events[0] is String,
+		"capabilities_changed comes before the requests the loss ended, got %s" % [events]
+	)
+	for event: Variant in events:
+		if event is Array:
+			_expect(
+				not event[2],
+				"a handler of that OTHER already sees inhibition unavailable, got %s" % [events]
+			)
 	_expect(
 		int(lost.get(uri_handle, -1)) == _portal.Response.OTHER,
 		"the pending request completes as OTHER when the portal goes away, got %s" % [lost]
@@ -568,8 +605,93 @@ func _check_slow_reply() -> void:
 		closed == [handle],
 		"the request the late grant created is closed by the client, got %s" % [closed]
 	)
+	var held: int = await _held_inhibitions()
+	_expect(held == 0, "and the fixture holds no inhibition, got %d" % held)
 	_portal.request_completed.disconnect(record)
 	_portal.notification_action_invoked.disconnect(record_close)
+
+
+## The fixture never sends a Response. Inhibit and CreateMonitor show no UI,
+## so each completes as OTHER at REQUEST_DEADLINE_MS and its Request object is
+## closed. OpenURI waits on the user and is never timed out. Two inhibits
+## answer after the client gave up: "late-grant" is exported and granted only
+## after the deadline, so the client's first Close fails and the grant must
+## still be released; "grant-after-close" sends a Response after a Close the
+## portal accepted, which must be ignored.
+func _check_never_answer() -> void:
+	var started: int = Time.get_ticks_msec()
+	var completions: Dictionary = {}
+	var record := func(handle: String, response: int, _r: Dictionary) -> void:
+		if not completions.has(handle):
+			completions[handle] = []
+		completions[handle].append([response, Time.get_ticks_msec() - started])
+	_portal.request_completed.connect(record)
+	var closed: Array = []
+	var record_close := func(id: String, _action: String, parameters: Array) -> void:
+		if id == "fixture-request-closed":
+			closed.append_array(parameters)
+	_portal.notification_action_invoked.connect(record_close)
+	var errors: Array = []
+	var record_error := func(context: String, _message: String) -> void: errors.append(context)
+	_portal.portal_error.connect(record_error)
+
+	var silent: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "never")
+	var late: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "late-grant")
+	var crossed: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "grant-after-close")
+	var uri: String = _portal.open_uri("https://godotengine.org")
+	_expect(
+		silent != "" and late != "" and crossed != "" and uri != "", "every request has a handle"
+	)
+	_expect(_portal.start_session_monitor(), "CreateMonitor should start")
+
+	# Past the late grant, and the Close that must follow it.
+	while Time.get_ticks_msec() - started < LATE_GRANT_MSEC + 1500:
+		await create_timer(0.1).timeout
+
+	for handle: String in [silent, late, crossed]:
+		var seen: Array = completions.get(handle, [])
+		_expect(
+			seen.size() == 1 and seen[0][0] == _portal.Response.OTHER,
+			"an unanswered inhibit completes once, as OTHER, got %s" % [seen]
+		)
+		if seen.size() == 1:
+			_expect(
+				(
+					seen[0][1] >= REQUEST_DEADLINE_MSEC - 100
+					and seen[0][1] <= REQUEST_DEADLINE_MSEC + DEADLINE_SLACK_MSEC
+				),
+				"at the deadline, after %d ms" % seen[0][1]
+			)
+		# The fixture answers Inhibit on a path of its own: the predicted one
+		# with "_actual" added. The close must reach that one.
+		_expect(
+			closed.has(handle + "_actual"),
+			"its Request object is closed at the portal's path, closed %s" % [closed]
+		)
+	_expect(
+		not completions.has(uri),
+		"OpenURI waits on the user and is not timed out, got %s" % [completions]
+	)
+	_expect(
+		errors.count("Inhibit.CreateMonitor") >= 1 and not _portal.is_session_monitor_active(),
+		"a monitor the portal never answers is reported as failed, got %s" % [errors]
+	)
+	# Three inhibits and the monitor's request; the late grant's first Close
+	# failed, so it is listed once, after the grant.
+	_expect(closed.size() == 4, "four requests are closed, got %s" % [closed])
+	var held: int = await _held_inhibitions()
+	_expect(held == 0, "the late grant left no inhibition held, got %d" % held)
+	_expect(_portal.close_request(uri), "the interactive request is still open to close")
+	_portal.request_completed.disconnect(record)
+	_portal.notification_action_invoked.disconnect(record_close)
+	_portal.portal_error.disconnect(record_error)
+
+
+## How many inhibitions the fixture has granted and not seen closed.
+func _held_inhibitions() -> int:
+	_portal.add_notification("fixture-held-inhibitions", "Title")
+	var held: Array = await _action_for("fixture-held-inhibitions")
+	return int(held[2][0]) if held[2].size() == 1 else -1
 
 
 ## gamemoded restarts after this process registered, and forgets the pid. The

@@ -43,7 +43,9 @@ traffic. A disappearance is not probed. The name is unowned, and a call then
 would block for the synchronous timeout and D-Bus-activate a service the
 session is already restarting. The facade drops every cached capability
 instead, emits `capabilities_changed`, and `has_capability()` is false until a
-new owner appears. `close_request()` fails the same way: the handle was
+new owner appears. Either way, `capabilities_changed` comes before the
+`request_completed(OTHER)` for any request the change ended; see
+[Event order after a portal restart](#event-order-after-a-portal-restart). `close_request()` fails the same way: the handle was
 already reported dead when the name was lost. That report does not mean the
 session dropped its inhibitor.
 
@@ -153,6 +155,15 @@ the first.
 The returned handle remains the identifier in `request_completed` and
 `close_request()` even if the portal returns a different internal object path.
 
+`Inhibit` shows no UI, so its answer is due promptly. A portal that never
+answers (`xdg-desktop-portal` sends nothing when the permission store denies
+every requested bit) would otherwise leave the handle pending forever. After
+`REQUEST_DEADLINE_MS` (10 seconds, counted from the call) the request
+completes with `Response.OTHER` and a `portal_error`, and the addon closes the
+portal's Request object itself. The handle is dead: there is nothing for
+`close_request()` to close. If the portal grants it anyway, later, the addon
+releases that grant: `OTHER` never leaves an inhibition behind.
+
 `parent_window` is the portal window identifier of the window the request
 belongs to (`"x11:<hex xid>"` or `"wayland:<handle>"`). An empty string means
 "no parent", which is correct for a fullscreen game.
@@ -213,8 +224,10 @@ The monitor follows the portal:
   again when that instance answers.
 - **The portal closes the session itself** (`Session::Closed`), or the running
   portal refuses or fails the request (any response but success, or success
-  without a session): this emits `portal_error`, and the monitor is not asked
-  for again. `start_session_monitor()` can be called again to retry.
+  without a session), or does not answer within `REQUEST_DEADLINE_MS`
+  (10 s; `CreateMonitor` shows no UI): this emits `portal_error`, and the
+  monitor is not asked for again. `start_session_monitor()` can be called
+  again to retry.
 
 `stop_session_monitor()` closes the session with
 `org.freedesktop.portal.Session.Close`. It returns `false` when there was
@@ -249,6 +262,10 @@ a request handle and the result arrives on `request_completed`.
 
 Set `ask` to `true` to force the portal's "open with" chooser instead of the
 user's default handler.
+
+`open_uri()` has no deadline, with or without `ask`: the portal may show its
+chooser or ask for permission even when `ask` is `false`, and the request
+waits on the user for as long as the user takes.
 
 `is_scheme_supported()` returns `null` when the running portal cannot answer:
 `SchemeSupported` only exists from `org.freedesktop.portal.OpenURI` version 5,
@@ -307,22 +324,51 @@ attaches one of its own.
 | --- | --- | --- |
 | `capabilities_changed` | — | A backend is selected or injected, `refresh_capabilities()` runs, the portal name is lost (capabilities drop), or a new instance takes the name. |
 | `power_saver_changed` | `enabled: bool` | The desktop's power-saver state changes. |
-| `request_completed` | `handle: String, response: int, results: Dictionary` | An interactive request finishes. |
+| `request_completed` | `handle: String, response: int, results: Dictionary` | A request started by `inhibit()` or `open_uri()` finishes, or ends. |
 | `notification_action_invoked` | `id: String, action: String, parameters: Array` | The user activates a notification action. |
 | `session_monitor_changed` | `active: bool` | The session monitor becomes active, or stops: on request, when the portal closes it, or when the portal goes away. |
 | `screensaver_changed` | `active: bool` | The screensaver turns on or off, while the session monitor is active. |
 | `session_state_changed` | `state: SessionState` | The session changes state, while the session monitor is active. A `QUERY_END` is acknowledged after the handlers return. |
 | `portal_error` | `context: String, message: String` | A call fails or is rejected. `context` names the D-Bus member, e.g. `"OpenURI.OpenURI"`. |
 
-If an interactive call fails outright, or the portal service exits or is
+If a request's call fails outright, or the portal service exits or is
 replaced before answering, the addon still emits `request_completed` for its
 handle with `Response.OTHER` (and a `portal_error` saying why), so a caller
-waiting on a handle is never stranded. A call that times out is reported the
-same way, and if the portal grants it later, the addon closes it: `OTHER`
-never leaves an inhibition behind. An inhibit that had already succeeded
-emits `request_completed` a second time, with `Response.OTHER`, when that
-happens. The first emission granted the inhibition. The second says the
-handle is dead; the session inhibitor may outlive it.
+waiting on a handle is never stranded. A call whose reply takes longer than
+2 seconds is reported the same way, and so is an `inhibit()` with no answer
+after `REQUEST_DEADLINE_MS` (10 seconds). The addon then closes the portal's
+Request object and stops tracking it; if the portal grants the request
+later, the addon releases it: `OTHER` never leaves an inhibition behind. An
+`open_uri()` waits on the user and has no deadline. An inhibit that had
+already succeeded emits `request_completed` a second time, with
+`Response.OTHER`, when the portal exits or is replaced. The first emission
+granted the inhibition. The second says the handle is dead; the session
+inhibitor may outlive it.
+
+### Event order after a portal restart
+
+When the portal service exits or is replaced, the facade emits, in this
+order, and each only after the previous one's handlers have returned:
+
+1. `capabilities_changed`. Capabilities are already updated: dropped while
+   the name is unowned, re-read from the new instance once one owns it. A
+   replacement without a gap goes straight to the re-read.
+2. `request_completed(handle, Response.OTHER, {})` for each request the
+   change ended, each with a `portal_error`, and for each inhibition that was
+   held.
+
+This order is guaranteed. A handler that retries on `OTHER` therefore
+reaches the restarted portal, or, while no portal owns the name, fails
+locally (`inhibit()` returns `""`) instead of calling into the instance that
+went away. Retry from `capabilities_changed` when `has_capability()` turns
+true again.
+
+```gdscript
+func _on_request_completed(handle: String, response: int, _results: Dictionary) -> void:
+    if handle == _inhibit and response == DesktopServices.Response.OTHER:
+        _inhibit = DesktopServices.inhibit(DesktopServices.InhibitFlags.IDLE, "Cutscene")
+        # "" while no portal is running: retry on capabilities_changed.
+```
 
 ## Enums
 
