@@ -648,6 +648,10 @@ void XdgPortalNative::fail_pending_requests(const String &p_reason, const String
 	{
 		const std::scoped_lock guard(state_mutex);
 		for (const auto &entry : requests) {
+			if (entry.second.abandoned) {
+				// Already reported OTHER; what it might have held died too.
+				continue;
+			}
 			if (!entry.second.answered) {
 				failed.emplace_back(entry.first, entry.second.context);
 			} else if (entry.second.is_inhibit) {
@@ -940,6 +944,12 @@ void XdgPortalNative::on_request_call_finished(GObject *p_source, GAsyncResult *
 }
 
 void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_error) {
+	// No reply in time is not a refusal: the portal may still be working on
+	// the call, and a late Inhibit that succeeds holds an inhibition nobody
+	// would close. Keep the request routed so that Response can be undone.
+	const bool unanswered = p_error != nullptr &&
+			(g_error_matches(p_error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+					g_error_matches(p_error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY));
 	bool owned = false;
 	String call_context;
 	{
@@ -951,8 +961,12 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		owned = it != requests.end();
 		if (owned) {
 			call_context = it->second.context;
+			if (unanswered) {
+				it->second.abandoned = true;
+			} else {
+				forget_request_locked(p_handle);
+			}
 		}
-		forget_request_locked(p_handle);
 		if (calls_in_flight == 0) {
 			unclaimed_responses.clear();
 		}
@@ -1003,6 +1017,7 @@ void XdgPortalNative::on_call_started(const String &p_handle, const String &p_ac
 
 bool XdgPortalNative::deliver_response(const String &p_path, guint32 p_response, const Dictionary &p_results) {
 	String handle;
+	bool abandoned = false;
 	{
 		const std::scoped_lock guard(state_mutex);
 		const auto path = request_paths.find(p_path);
@@ -1014,13 +1029,23 @@ bool XdgPortalNative::deliver_response(const String &p_path, guint32 p_response,
 		if (it == requests.end() || it->second.answered) {
 			return true;
 		}
-		if (it->second.is_inhibit && p_response == 0) {
+		// An abandoned request was already reported as OTHER when its reply
+		// timed out; whatever it answers now is released below, not kept.
+		abandoned = it->second.abandoned;
+		if (!abandoned && it->second.is_inhibit && p_response == 0) {
 			// The inhibition lasts until the request is closed, so keep the
 			// path that close_request() needs.
 			it->second.answered = true;
 		} else {
 			forget_request_locked(handle);
 		}
+	}
+	if (abandoned) {
+		XDGP_LOG("late Response %u for abandoned %s\n", p_response, handle.utf8().get_data());
+		if (p_response == 0) {
+			release_abandoned(p_path, p_results);
+		}
+		return true;
 	}
 	emit_request_completed(handle, static_cast<int>(p_response), p_results);
 	return true;
@@ -1194,6 +1219,19 @@ bool XdgPortalNative::close_session(const String &p_session_handle) {
 	}
 	g_variant_unref(reply);
 	return true;
+}
+
+void XdgPortalNative::release_abandoned(const String &p_path, const Dictionary &p_results) {
+	// No callback: the calls go out flagged no-reply-expected, so nothing is
+	// left to drain at teardown and nothing captures a context.
+	XDGP_LOG("closing %s, granted after its caller was told OTHER\n", p_path.utf8().get_data());
+	g_dbus_connection_call(connection, PORTAL_BUS_NAME, p_path.utf8().get_data(), IFACE_REQUEST, "Close",
+			nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+	const String session = p_results.get("session_handle", String());
+	if (is_session_handle(session)) {
+		g_dbus_connection_call(connection, PORTAL_BUS_NAME, session.utf8().get_data(), IFACE_SESSION,
+				"Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+	}
 }
 
 void XdgPortalNative::on_inhibit_state_changed(GDBusConnection * /*p_connection*/, const gchar * /*p_sender*/,

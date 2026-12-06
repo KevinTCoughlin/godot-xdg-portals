@@ -10,6 +10,15 @@ Before 1.0 the public API may change in a minor release.
 
 ### Fixed
 
+- **An inhibition granted after its call timed out is released.** When the
+  portal took longer than two seconds to answer `Inhibit` (one still starting
+  at login, say), the request completed with `Response.OTHER` and was
+  forgotten. The portal then granted it anyway, and the session stayed
+  inhibited until the game exited, with no handle to close. A timed-out
+  request now stays routed, and a late success is closed by the extension
+  instead of being reported. The same applies to `OpenURI` and to the
+  session monitor's `CreateMonitor`, whose late session is closed too. The
+  native smoke test has a `slow-reply` mode for this.
 - When `xdg-desktop-portal` exits or is replaced after `inhibit()`
   succeeded, the request handle is dead (`Response.OTHER`) and
   `Request.Close` has nothing to reach. The session inhibitor may outlive

@@ -37,6 +37,13 @@
 //                            gamemoded does. After the first RegisterGame,
 //                            give the name up, forget every registration and
 //                            take the name again, like a daemon restart.
+//   --slow-inhibit-reply MS  Hold every Inhibit method reply for MS, longer
+//                            than the client waits, then reply, grant the
+//                            inhibition and send Response 0, like a portal
+//                            that was still starting. Every Request.Close
+//                            is reported back as ActionInvoked
+//                            ("fixture-request-closed", "closed", [path]),
+//                            so the client can be seen releasing it.
 //   --wedged-bus PATH        Do not act as a portal at all: listen on the unix
 //                            socket PATH and never answer, like a session bus
 //                            that accepts connections and then hangs.
@@ -172,6 +179,9 @@ static GHashTable *registered_pids = NULL;
 // QueryEndResponse naming anything else is refused.
 static gchar *monitor_session = NULL;
 static gchar *monitor_sender = NULL;
+
+// --slow-inhibit-reply: how long each Inhibit reply is held, 0 for not at all.
+static guint slow_inhibit_reply_ms = 0;
 
 typedef struct {
 	gchar *handle;
@@ -590,6 +600,38 @@ static gint32 game_mode_status_for(gint32 pid) {
 	return 0;
 }
 
+// An Inhibit whose method reply is held back (--slow-inhibit-reply).
+typedef struct {
+	GDBusMethodInvocation *invocation;
+	gchar *handle;
+	gchar *sender;
+} LateInhibit;
+
+// Replies to a held Inhibit after the client stopped waiting, then grants it
+// as a portal that got there in the end would.
+static gboolean reply_late_inhibit(gpointer data) {
+	LateInhibit *late = data;
+	printf("fake-portal: late Inhibit reply on %s\n", late->handle);
+	fflush(stdout);
+	g_dbus_method_invocation_return_value(late->invocation, g_variant_new("(o)", late->handle));
+	schedule_response(late->sender, late->handle, 0, FALSE);
+	g_free(late->sender);
+	g_free(late);
+	return G_SOURCE_REMOVE;
+}
+
+// Tells the client which request it closed, through the one signal it
+// forwards verbatim.
+static void report_request_closed(const gchar *sender, const gchar *path) {
+	GVariantBuilder parameters;
+	g_variant_builder_init(&parameters, G_VARIANT_TYPE("av"));
+	g_variant_builder_add(&parameters, "v", g_variant_new_string(path));
+	g_dbus_connection_emit_signal(bus, sender, PORTAL_PATH, "org.freedesktop.portal.Notification",
+			"ActionInvoked",
+			g_variant_new("(ss@av)", "fixture-request-closed", "closed", g_variant_builder_end(&parameters)),
+			NULL);
+}
+
 static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		const gchar *object_path, const gchar *interface_name, const gchar *method_name,
 		GVariant *parameters, GDBusMethodInvocation *invocation, gpointer user_data) {
@@ -633,7 +675,9 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			g_strcmp0(method_name, "Inhibit") == 0) {
 		GVariant *options = g_variant_get_child_value(parameters, 2);
 		gchar *predicted = request_path_for(sender, options);
-		gchar *handle = g_strconcat(predicted, "_actual", NULL);
+		// A held reply keeps the predicted path: a client that gave up on the
+		// reply never learns any other.
+		gchar *handle = slow_inhibit_reply_ms > 0 ? g_strdup(predicted) : g_strconcat(predicted, "_actual", NULL);
 		g_free(predicted);
 		// The reason "smoke-other" ends the request with response 2 and a
 		// results payload of every common kind, as a portal that gave up would.
@@ -650,6 +694,14 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			g_dbus_method_invocation_return_gerror(invocation, error);
 			g_clear_error(&error);
 			g_free(handle);
+			return;
+		}
+		if (slow_inhibit_reply_ms > 0) {
+			LateInhibit *late = g_new0(LateInhibit, 1);
+			late->invocation = invocation;
+			late->handle = handle;
+			late->sender = g_strdup(sender);
+			g_timeout_add(slow_inhibit_reply_ms, reply_late_inhibit, late);
 			return;
 		}
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
@@ -729,7 +781,12 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 
 	if (g_strcmp0(interface_name, "org.freedesktop.portal.Request") == 0 &&
 			g_strcmp0(method_name, "Close") == 0) {
+		printf("fake-portal: Request.Close on %s\n", object_path);
+		fflush(stdout);
 		g_dbus_method_invocation_return_value(invocation, NULL);
+		if (slow_inhibit_reply_ms > 0) {
+			report_request_closed(sender, object_path);
+		}
 		return;
 	}
 
@@ -947,6 +1004,8 @@ int main(int argc, char **argv) {
 		const char *option = argv[i];
 		const char *value = i + 1 < argc ? argv[i + 1] : NULL;
 		if (g_strcmp0(option, "--response-delay") == 0 && value != NULL && parse_uint(value, &response_delay_ms)) {
+			i++;
+		} else if (g_strcmp0(option, "--slow-inhibit-reply") == 0 && value != NULL && parse_uint(value, &slow_inhibit_reply_ms)) {
 			i++;
 		} else if (g_strcmp0(option, "--first-get-delay") == 0 && value != NULL && parse_uint(value, &first_get_delay_ms)) {
 			i++;

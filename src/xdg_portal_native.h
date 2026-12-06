@@ -48,7 +48,9 @@ namespace xdg_portals {
 //     Response to its request by object path. They never block the caller.
 //
 // A request always completes: with the portal's Response, or locally with
-// RESPONSE_OTHER (2) when the call fails or the portal goes away first. An
+// RESPONSE_OTHER (2) when the call fails or the portal goes away first. A call
+// whose reply timed out may still be granted; a late success is closed, not
+// reported, so OTHER never leaves anything held. An
 // Inhibit that had already succeeded is completed again the same way if that
 // portal instance exits: the inhibition died with it, and the caller must be
 // told rather than left holding a dead handle.
@@ -124,6 +126,10 @@ private:
 		// An Inhibit request answered with success stays open, holding the
 		// inhibition, until it is closed; it is no longer pending.
 		bool answered = false;
+		// The call's reply timed out, and the caller was told OTHER. The
+		// portal may still have taken the call, so the request stays routed:
+		// whatever a late success grants is released, never reported.
+		bool abandoned = false;
 	};
 
 	// A Response that arrived for a path no request claims yet. It can only be
@@ -224,6 +230,9 @@ private:
 	// Routes a Response to its request and completes it. Returns false when no
 	// request claims `p_path`.
 	bool deliver_response(const godot::String &p_path, guint32 p_response, const godot::Dictionary &p_results);
+	// Closes, without waiting, what a late success granted to an abandoned
+	// request: the Request object, and the session it names if any. Worker only.
+	void release_abandoned(const godot::String &p_path, const godot::Dictionary &p_results);
 	// Completes every unanswered request with RESPONSE_OTHER, and every Inhibit
 	// that had already succeeded as well: that inhibition is no longer held.
 	// `p_reason` is for requests that had not been answered; `p_inhibit_reason`

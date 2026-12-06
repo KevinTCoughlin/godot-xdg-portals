@@ -41,6 +41,7 @@ runs only that one):
 | `restart` | exits after answering `OpenURI` without sending its `Response`, and is started again. | The pending request completes with `OTHER`, and an inhibition granted before the exit completes again with `OTHER`. Capabilities are refreshed against the new instance; signals and requests work there. |
 | `gamemode-restart` | also owns `com.feralinteractive.GameMode`, and after the first `RegisterGame` gives the name up, forgets every pid, and takes it again. | The facade sees the daemon go and come back, and registers its hold with the new instance: `query_game_mode()` says `registered`, and the release reaches it. |
 | `stale-read` | emits power-saver enabled, then answers every `Get` with disabled. | The cached state stays enabled. The reply must not overwrite the signal. |
+| `slow-reply` | holds its `Inhibit` reply past the client's 2 s timeout, then grants the inhibition and sends `Response` 0. | The request completes once, with `OTHER`, and the client closes the request the late grant created. |
 | `wedged-bus` | is joined by a socket that accepts connections and never answers, which the extension is pointed at. | Connecting gives up within `CONNECT_TIMEOUT_MS` and says why. |
 
 It exercises the parts of the native layer that need no human:

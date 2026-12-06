@@ -315,7 +315,9 @@ attaches one of its own.
 If an interactive call fails outright, or the portal service exits or is
 replaced before answering, the addon still emits `request_completed` for its
 handle with `Response.OTHER` (and a `portal_error` saying why), so a caller
-waiting on a handle is never stranded. An inhibit that had already succeeded
+waiting on a handle is never stranded. A call that times out is reported the
+same way, and if the portal grants it later, the addon closes it: `OTHER`
+never leaves an inhibition behind. An inhibit that had already succeeded
 emits `request_completed` a second time, with `Response.OTHER`, when that
 happens. The first emission granted the inhibition. The second says the
 handle is dead; the session inhibitor may outlive it.

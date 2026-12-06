@@ -169,7 +169,10 @@ until the reply claims it.
 A request always completes. If the call itself fails, or the portal's name
 loses its owner or changes owner before the `Response`, the request is
 completed locally with `Response.OTHER`, so a caller awaiting a handle is never
-stranded.
+stranded. A call whose reply times out is not known to have failed: the portal
+may still be working on it. That request stays routed, and if its `Response`
+later reports success, the extension closes the request (and any session it
+names) instead of reporting it. A caller told `OTHER` holds nothing.
 
 ### Portal lifecycle
 

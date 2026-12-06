@@ -76,6 +76,8 @@ func _initialize() -> void:
 			await _check_game_mode_daemon_restart()
 		"stale-read":
 			_check_stale_power_read()
+		"slow-reply":
+			await _check_slow_reply()
 		_:
 			_fail("unknown smoke mode '%s'" % _mode)
 	_finish()
@@ -481,6 +483,41 @@ func _check_restart() -> void:
 	_expect(inhibit_result[0] == handle, "its completion uses the caller's handle")
 	_expect(inhibit_result[1] == _portal.Response.SUCCESS, "and the new instance answers 0")
 	_expect(_portal.close_request(handle), "Close reaches the restarted portal")
+
+
+## The portal holds the Inhibit reply past SYNC_CALL_TIMEOUT_MS, then grants
+## the inhibition. The caller is told OTHER, so it holds no handle to close:
+## the client itself must close the request the late grant created, or the
+## session stays inhibited until the game exits. The fixture reports every
+## Request.Close as an ActionInvoked named "fixture-request-closed".
+func _check_slow_reply() -> void:
+	var completions: Array = []
+	var record := func(handle: String, response: int, _r: Dictionary) -> void:
+		completions.append([handle, response])
+	_portal.request_completed.connect(record)
+	var closed: Array = []
+	var record_close := func(id: String, _action: String, parameters: Array) -> void:
+		if id == "fixture-request-closed":
+			closed.append_array(parameters)
+	_portal.notification_action_invoked.connect(record_close)
+
+	var handle: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "Slow portal")
+	_expect(handle != "", "inhibit should return a handle")
+	# The reply is held 2.6 s; the client gives up at 2 s. Wait past the late
+	# grant and its Response for whatever the client does about it.
+	var deadline := Time.get_ticks_msec() + 5000
+	while closed.is_empty() and Time.get_ticks_msec() < deadline:
+		await create_timer(0.1).timeout
+	_expect(
+		completions == [[handle, _portal.Response.OTHER]],
+		"the timed-out call completes once, as OTHER, got %s" % [completions]
+	)
+	_expect(
+		closed == [handle],
+		"the request the late grant created is closed by the client, got %s" % [closed]
+	)
+	_portal.request_completed.disconnect(record)
+	_portal.notification_action_invoked.disconnect(record_close)
 
 
 ## gamemoded restarts after this process registered, and forgets the pid. The
