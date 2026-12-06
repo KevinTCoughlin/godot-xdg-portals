@@ -116,3 +116,43 @@ func test_cancelled_requests_are_forwarded_as_cancelled() -> void:
 		Facade.Response.CANCELLED,
 		"a user-dismissed request is never reported as a success"
 	)
+
+
+## The order the native backend guarantees after a portal restart: the
+## presence change, which updates capabilities, then the OTHERs it caused. A
+## handler that retries on OTHER therefore sees the state after the change:
+## inhibition unavailable while the name is unowned, and the new instance
+## once one has taken it.
+func test_a_retry_on_other_sees_the_state_after_the_restart() -> void:
+	var events: Array = []
+	var retries: Array = []
+	portal.capabilities_changed.connect(func() -> void: events.append("capabilities"))
+	portal.request_completed.connect(
+		func(_handle: String, response: int, _results: Dictionary) -> void:
+			events.append(response)
+			if response == Facade.Response.OTHER:
+				retries.append(portal.inhibit(Facade.InhibitFlags.IDLE, "Retry"))
+	)
+
+	var lost: String = portal.inhibit(Facade.InhibitFlags.IDLE, "Held")
+	mock.emit_portal_presence(false)
+	mock.complete_request(lost, Facade.Response.OTHER)
+	assert_eq(events, ["capabilities", Facade.Response.OTHER], "capabilities change first")
+	assert_eq(retries, [""], "a retry while the name is unowned fails locally")
+
+	events.clear()
+	retries.clear()
+	var replaced: String = portal.inhibit(Facade.InhibitFlags.IDLE, "Held")
+	assert_eq(replaced, "", "nothing is asked of an unowned name")
+	mock.emit_portal_presence(true)
+	var held: String = portal.inhibit(Facade.InhibitFlags.IDLE, "Held")
+	mock.emit_portal_presence(true)
+	mock.complete_request(held, Facade.Response.OTHER)
+	assert_eq(
+		events,
+		["capabilities", "capabilities", Facade.Response.OTHER],
+		"a new instance is announced and probed before the OTHER"
+	)
+	assert_eq(retries.size(), 1)
+	assert_ne(retries[0], "", "a retry then reaches the new instance")
+	assert_eq(mock.calls_to("inhibit").back()["args"][1], "Retry")

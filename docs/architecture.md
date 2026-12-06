@@ -146,9 +146,8 @@ from that read is applied only when no change signal arrived while it was in
 flight: the signal is newer, and applying the reply afterwards would stick
 the game on the old mode until the next change.
 
-**Interactive** calls — `Inhibit`, `CreateMonitor` and `OpenURI` — are never
-synchronous. They
-follow the portal request pattern:
+**Request** calls — `Inhibit`, `CreateMonitor` and `OpenURI` — are never
+synchronous. They follow the portal request pattern:
 
 1. Generate a `handle_token` and derive the request object path from the
    connection's own unique bus name
@@ -172,10 +171,50 @@ until the reply claims it.
 A request always completes. If the call itself fails, or the portal's name
 loses its owner or changes owner before the `Response`, the request is
 completed locally with `Response.OTHER`, so a caller awaiting a handle is never
-stranded. A call whose reply times out is not known to have failed: the portal
-may still be working on it. That request stays routed, and if its `Response`
-later reports success, the extension closes the request (and any session it
-names) instead of reporting it. A caller told `OTHER` holds nothing.
+stranded.
+
+Requests are classed by whether the portal can show UI for them:
+
+| Request | Class | Why |
+| --- | --- | --- |
+| `Inhibit.Inhibit` | non-interactive | The backend takes the inhibitor without asking anyone. |
+| `Inhibit.CreateMonitor` | non-interactive | Creates a session object; no dialog exists for it. |
+| `OpenURI.OpenURI` | interactive | The portal shows its app chooser when `ask` is set, when there is no default handler, and when it decides to confirm a new one. |
+
+A non-interactive request has `REQUEST_DEADLINE_MS` (10 s, counted from the
+call) to get its `Response`. Upstream sends none for an `Inhibit` whose every
+bit the permission store denies, and its Request object lingers until closed.
+An interactive request waits on a human and has no deadline. The other calls
+(GameMode, Notification, property reads, the Close methods) are not requests
+and are bounded by `SYNC_CALL_TIMEOUT_MS` as above.
+
+The extension **gives up** on a request when its call's reply takes longer
+than `SYNC_CALL_TIMEOUT_MS`, or a non-interactive request misses its
+deadline. It then completes it with `Response.OTHER`, sends
+`Request.Close` on its path, and stops tracking it once the portal confirms
+the close. That keeps the set of tracked requests bounded by what is
+actually in flight, without an arbitrary cap. A deadline sweep on the worker
+(every `REQUEST_SWEEP_INTERVAL_MS`, only while anything is waiting on it)
+enforces both clocks.
+
+`Request.Close` is only valid while the Request object exists: from the
+point the portal exports it, before its method reply, until a `Response`
+ends it (an `Inhibit` that succeeded lives on until it is closed). A close
+can therefore fail in two states:
+
+- **Not yet exported.** A reply that timed out may be a call the portal is
+  still handling, possibly in a thread of its own. The
+  request stays routed for one more `REQUEST_DEADLINE_MS`. If its `Response`
+  reports success in that time, the extension closes the request (and any
+  session it names) instead of reporting it. When the time is up it sends
+  one last `Close`, in case the object appeared without an answer, and
+  forgets it.
+- **Already ended.** A `Response` ended it first. The portal's messages
+  arrive in order, so that `Response` was delivered before the close's
+  error, and was handled then.
+
+A `Response` that arrives for a request already forgotten routes nowhere and
+is dropped, like another client's. A caller told `OTHER` holds nothing.
 
 ### Portal lifecycle
 
@@ -186,7 +225,11 @@ portal's well-known name as their sender, so GLib follows whichever process owns
 it: a portal that was slow or absent at startup, or that restarts, is still
 heard. When the name's owner goes away or changes, `portal_presence_changed`
 is emitted first, then pending requests are failed as above, and an Inhibit that had already succeeded is completed again with
-`Response.OTHER`. The handle is dead: the request object went with that
+`Response.OTHER`. Every one of those is queued with `call_deferred` behind the
+presence change, and the facade updates its capabilities and emits
+`capabilities_changed` inside its handler for it, so game code always sees
+`capabilities_changed` before those `OTHER`s. That order is part of the
+public API: a handler that retries on `OTHER` reaches the new instance. The handle is dead: the request object went with that
 instance, and `Request.Close` has nothing to reach. That says nothing about
 the session inhibitor. The portal's backend holds it, and one that outlives
 the restart may keep it after the handle is dead and after the game exits.

@@ -33,11 +33,16 @@ signal capabilities_changed
 ## Emitted when the desktop's power-saver state changes.
 signal power_saver_changed(enabled: bool)
 
-## Emitted when an interactive request finishes. [param response] is a
+## Emitted when a request finishes. [param response] is a
 ## [enum Response] value and [param handle] is the string returned by
 ## [method inhibit] or [method open_uri]. The request behind
 ## [method start_session_monitor] is not reported here; see
 ## [signal session_monitor_changed].
+##
+## After a portal restart, [signal capabilities_changed] is always emitted
+## before the [code]OTHER[/code] completions the restart caused, so a handler
+## that retries reaches the new instance. An [method inhibit] the portal does
+## not answer within 10 seconds completes with [code]OTHER[/code].
 signal request_completed(handle: String, response: int, results: Dictionary)
 
 ## Emitted when the session monitor started by [method start_session_monitor]
