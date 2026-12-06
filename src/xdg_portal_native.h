@@ -255,9 +255,11 @@ private:
 	// the close that send_abandon_close() sends, or until REQUEST_DEADLINE_MS
 	// from now. Called with state_mutex held.
 	static void abandon_locked(Request &p_request, gint64 p_now_us);
-	// Sends Request.Close for a request given up on; a confirmed close forgets
-	// it. Worker only, without state_mutex.
-	void send_abandon_close(const godot::String &p_handle, const godot::String &p_path);
+	// Sends Request.Close for a request given up on, at its current path; a
+	// confirmed close forgets it. Worker only, without state_mutex.
+	void send_abandon_close(const godot::String &p_handle);
+	// Request.Close on `p_path`, flagged no-reply-expected. Worker only.
+	void close_request_path_no_reply(const godot::String &p_path);
 	// Starts the sweep that enforces deadlines, if it is not running. Worker only.
 	void arm_request_sweep();
 	// Gives up on every request past its deadline, and forgets every abandoned

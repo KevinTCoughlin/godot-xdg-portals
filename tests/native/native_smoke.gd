@@ -494,9 +494,7 @@ func _check_restart() -> void:
 	var events: Array = []
 	var record_caps := func() -> void: events.append("capabilities_changed")
 	var record_done := func(handle: String, response: int, _r: Dictionary) -> void:
-		events.append(
-			[handle, response, _portal.has_capability(_portal.Capability.INHIBIT)]
-		)
+		events.append([handle, response, _portal.has_capability(_portal.Capability.INHIBIT)])
 	_portal.capabilities_changed.connect(record_caps)
 	_portal.request_completed.connect(record_done)
 
@@ -671,7 +669,8 @@ func _check_never_answer() -> void:
 			"its Request object is closed at the portal's path, closed %s" % [closed]
 		)
 	_expect(
-		not completions.has(uri), "OpenURI waits on the user and is not timed out, got %s" % [completions]
+		not completions.has(uri),
+		"OpenURI waits on the user and is not timed out, got %s" % [completions]
 	)
 	_expect(
 		errors.count("Inhibit.CreateMonitor") >= 1 and not _portal.is_session_monitor_active(),

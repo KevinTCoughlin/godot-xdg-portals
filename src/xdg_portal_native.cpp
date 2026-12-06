@@ -975,7 +975,6 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 					g_error_matches(p_error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY));
 	bool owned = false;
 	String call_context;
-	String path;
 	{
 		const std::scoped_lock guard(state_mutex);
 		calls_in_flight--;
@@ -985,7 +984,6 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		owned = it != requests.end();
 		if (owned) {
 			call_context = it->second.context;
-			path = it->second.path;
 			if (unanswered) {
 				abandon_locked(it->second, g_get_monotonic_time());
 			} else {
@@ -1001,7 +999,7 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		return;
 	}
 	if (unanswered) {
-		send_abandon_close(p_handle, path);
+		send_abandon_close(p_handle);
 		arm_request_sweep();
 	}
 	emit_error(call_context, p_error != nullptr ? String::utf8(p_error->message) : String("The portal call failed."));
@@ -1254,8 +1252,7 @@ void XdgPortalNative::release_abandoned(const String &p_path, const Dictionary &
 	// No callback: the calls go out flagged no-reply-expected, so nothing is
 	// left to drain at teardown and nothing captures a context.
 	XDGP_LOG("closing %s, granted after its caller was told OTHER\n", p_path.utf8().get_data());
-	g_dbus_connection_call(connection, PORTAL_BUS_NAME, p_path.utf8().get_data(), IFACE_REQUEST, "Close",
-			nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+	close_request_path_no_reply(p_path);
 	const String session = p_results.get("session_handle", String());
 	if (is_session_handle(session)) {
 		g_dbus_connection_call(connection, PORTAL_BUS_NAME, session.utf8().get_data(), IFACE_SESSION,
@@ -1268,15 +1265,33 @@ void XdgPortalNative::abandon_locked(Request &p_request, gint64 p_now_us) {
 	p_request.forget_at_us = p_now_us + (static_cast<gint64>(REQUEST_DEADLINE_MS) * 1000);
 }
 
-void XdgPortalNative::send_abandon_close(const String &p_handle, const String &p_path) {
-	if (shutting_down.load() || !g_variant_is_object_path(p_path.utf8().get_data())) {
+void XdgPortalNative::close_request_path_no_reply(const String &p_path) {
+	const CharString path = p_path.utf8();
+	if (!g_variant_is_object_path(path.get_data())) {
 		return;
 	}
-	XDGP_LOG("closing %s, given up on\n", p_path.utf8().get_data());
+	g_dbus_connection_call(connection, PORTAL_BUS_NAME, path.get_data(), IFACE_REQUEST, "Close", nullptr,
+			nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+}
+
+void XdgPortalNative::send_abandon_close(const String &p_handle) {
+	String path;
+	{
+		const std::scoped_lock guard(state_mutex);
+		const auto it = requests.find(p_handle);
+		if (it == requests.end()) {
+			return;
+		}
+		path = it->second.path;
+	}
+	if (shutting_down.load() || !g_variant_is_object_path(path.utf8().get_data())) {
+		return;
+	}
+	XDGP_LOG("closing %s, given up on\n", path.utf8().get_data());
 	auto payload = std::make_unique<RequestCallContext>();
 	payload->owner = this;
 	payload->handle = p_handle;
-	g_dbus_connection_call(connection, PORTAL_BUS_NAME, p_path.utf8().get_data(), IFACE_REQUEST, "Close",
+	g_dbus_connection_call(connection, PORTAL_BUS_NAME, path.utf8().get_data(), IFACE_REQUEST, "Close",
 			nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, SYNC_CALL_TIMEOUT_MS, cancellable,
 			&XdgPortalNative::on_abandon_close_finished, payload.release());
 }
@@ -1333,54 +1348,43 @@ gboolean XdgPortalNative::on_request_sweep(gpointer p_user_data) {
 }
 
 bool XdgPortalNative::sweep_requests() {
-	struct GivenUp {
-		String handle;
-		String path;
-		String context;
-	};
-	std::vector<GivenUp> given_up;
-	std::vector<String> final_closes;
+	// Handle and context of each request given up on now.
+	std::vector<std::pair<String, String>> given_up;
+	// Handle and path of each abandoned request forgotten now.
+	std::vector<std::pair<String, String>> forgotten;
 	bool waiting = false;
 	const gint64 now = g_get_monotonic_time();
 	{
 		const std::scoped_lock guard(state_mutex);
-		std::vector<String> forgotten;
 		for (auto &entry : requests) {
 			Request &request = entry.second;
-			if (request.abandoned) {
-				if (now >= request.forget_at_us) {
-					// Never confirmed closed. Ask once more, in case the object
-					// appeared since, and stop tracking it either way.
-					final_closes.push_back(request.path);
-					forgotten.push_back(entry.first);
-				} else {
-					waiting = true;
-				}
+			if (request.abandoned && now >= request.forget_at_us) {
+				forgotten.emplace_back(entry.first, request.path);
+			} else if (request.abandoned) {
+				waiting = true;
 			} else if (!request.answered && request.deadline_us != 0) {
 				if (now >= request.deadline_us) {
 					abandon_locked(request, now);
-					given_up.push_back(GivenUp{ entry.first, request.path, request.context });
+					given_up.emplace_back(entry.first, request.context);
 				}
 				waiting = true;
 			}
 		}
-		for (const String &handle : forgotten) {
-			forget_request_locked(handle);
+		for (const auto &request : forgotten) {
+			forget_request_locked(request.first);
 		}
 	}
-	for (const String &path : final_closes) {
-		XDGP_LOG("forgetting %s, its close never confirmed\n", path.utf8().get_data());
-		if (g_variant_is_object_path(path.utf8().get_data())) {
-			g_dbus_connection_call(connection, PORTAL_BUS_NAME, path.utf8().get_data(), IFACE_REQUEST,
-					"Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
-		}
+	// Never confirmed closed. Ask once more, in case the object appeared
+	// since; it is no longer tracked either way.
+	for (const auto &request : forgotten) {
+		XDGP_LOG("forgetting %s, its close never confirmed\n", request.second.utf8().get_data());
+		close_request_path_no_reply(request.second);
 	}
-	for (const GivenUp &request : given_up) {
-		XDGP_LOG("%s missed its deadline\n", request.handle.utf8().get_data());
-		emit_error(request.context,
-				vformat("The portal did not answer within %d ms.", REQUEST_DEADLINE_MS));
-		emit_request_completed(request.handle, static_cast<int>(RESPONSE_OTHER), Dictionary());
-		send_abandon_close(request.handle, request.path);
+	for (const auto &request : given_up) {
+		XDGP_LOG("%s missed its deadline\n", request.first.utf8().get_data());
+		emit_error(request.second, vformat("The portal did not answer within %d ms.", REQUEST_DEADLINE_MS));
+		emit_request_completed(request.first, static_cast<int>(RESPONSE_OTHER), Dictionary());
+		send_abandon_close(request.first);
 	}
 	return waiting;
 }
