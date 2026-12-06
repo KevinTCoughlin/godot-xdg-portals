@@ -38,12 +38,27 @@
 //                            give the name up, forget every registration and
 //                            take the name again, like a daemon restart.
 //   --slow-inhibit-reply MS  Hold every Inhibit method reply for MS, longer
-//                            than the client waits, then reply, grant the
-//                            inhibition and send Response 0, like a portal
-//                            that was still starting. Every Request.Close
-//                            is reported back as ActionInvoked
-//                            ("fixture-request-closed", "closed", [path]),
-//                            so the client can be seen releasing it.
+//                            than the client waits, then export the Request
+//                            object, reply, grant the inhibition and send
+//                            Response 0, like a portal that was still
+//                            starting. Until then a Request.Close for it
+//                            fails: the object does not exist yet.
+//   --never-respond          Answer Inhibit, CreateMonitor and OpenURI with
+//                            their handle and never send a Response, like a
+//                            portal whose permission store denies every
+//                            inhibit bit. Two Inhibit reasons misbehave
+//                            further: "late-grant" exports its Request
+//                            object only LATE_GRANT_MS after the call and
+//                            grants it then, so a Close before that fails;
+//                            "grant-after-close" accepts its Close and still
+//                            sends Response 0 on that path 300 ms later.
+//
+// Every successful Request.Close is reported back as ActionInvoked
+// ("fixture-request-closed", "closed", [path]) in the last two modes, so the
+// client can be seen releasing what it gave up on. In every mode, posting a
+// notification with the id "fixture-held-inhibitions" is answered with
+// ActionInvoked ("fixture-held-inhibitions", "held", [count]): the number of
+// inhibitions granted and not yet closed.
 //   --wedged-bus PATH        Do not act as a portal at all: listen on the unix
 //                            socket PATH and never answer, like a session bus
 //                            that accepts connections and then hangs.
@@ -182,6 +197,21 @@ static gchar *monitor_sender = NULL;
 
 // --slow-inhibit-reply: how long each Inhibit reply is held, 0 for not at all.
 static guint slow_inhibit_reply_ms = 0;
+// --never-respond, and how long its "late-grant" Inhibit waits to exist.
+static gboolean never_respond = FALSE;
+#define LATE_GRANT_MS 11500
+
+// Request objects by path (registration id), the paths a client closed, and
+// the Inhibit requests granted and not closed since.
+static GHashTable *request_objects = NULL;
+static GHashTable *closed_requests = NULL;
+static GHashTable *held_inhibitions = NULL;
+// --never-respond "grant-after-close" requests, answered only once closed.
+static GHashTable *grant_after_close_requests = NULL;
+
+static gboolean reports_closes(void) {
+	return slow_inhibit_reply_ms > 0 || never_respond;
+}
 
 typedef struct {
 	gchar *handle;
@@ -192,6 +222,11 @@ typedef struct {
 	// For CreateMonitor: the session handle the results carry. NULL reports
 	// the request handle there instead, which the Inhibit check relies on.
 	gchar *session;
+	// A granted Inhibit holds an inhibition until its request is closed.
+	gboolean is_inhibit;
+	// Sent even though the request was closed: a portal breaking the rule
+	// that no Response follows a Close. Holds nothing.
+	gboolean after_close;
 } PendingResponse;
 
 static void pending_response_free(gpointer data) {
@@ -205,6 +240,16 @@ static void pending_response_free(gpointer data) {
 // Emits org.freedesktop.portal.Request::Response on the predicted handle path.
 static gboolean emit_response(gpointer data) {
 	PendingResponse *pending = data;
+	const gboolean closed = g_hash_table_contains(closed_requests, pending->handle);
+	if (closed && !pending->after_close) {
+		// A closed request gets no Response, by specification.
+		printf("fake-portal: no Response on closed %s\n", pending->handle);
+		fflush(stdout);
+		return G_SOURCE_REMOVE;
+	}
+	if (pending->is_inhibit && pending->response == 0 && !closed) {
+		g_hash_table_add(held_inhibitions, g_strdup(pending->handle));
+	}
 	GVariantBuilder results;
 	g_variant_builder_init(&results, G_VARIANT_TYPE("a{sv}"));
 	g_variant_builder_add(&results, "{sv}", "session_handle",
@@ -487,14 +532,27 @@ static gchar *request_path_for(const gchar *sender, GVariant *options) {
 }
 
 static void schedule_response(const gchar *sender, gchar *handle, guint32 response,
-		gboolean detailed) {
+		gboolean detailed, gboolean is_inhibit) {
 	PendingResponse *pending = g_new0(PendingResponse, 1);
 	pending->handle = handle;
 	pending->sender = g_strdup(sender);
 	pending->response = response;
 	pending->detailed = detailed;
+	pending->is_inhibit = is_inhibit;
 	g_timeout_add_full(G_PRIORITY_DEFAULT, response_delay_ms, emit_response, pending,
 			pending_response_free);
+}
+
+// Exports a Request object at `path`, as a portal does before it replies.
+static gboolean export_request(GDBusConnection *connection, const gchar *path, GError **error) {
+	const guint id = g_dbus_connection_register_object(connection, path,
+			g_dbus_node_info_lookup_interface(introspection, "org.freedesktop.portal.Request"),
+			&VTABLE, NULL, NULL, error);
+	if (id == 0) {
+		return FALSE;
+	}
+	g_hash_table_insert(request_objects, g_strdup(path), GUINT_TO_POINTER(id));
+	return TRUE;
 }
 
 // The session path a client predicts from its session_handle_token, built the
@@ -613,11 +671,30 @@ static gboolean reply_late_inhibit(gpointer data) {
 	LateInhibit *late = data;
 	printf("fake-portal: late Inhibit reply on %s\n", late->handle);
 	fflush(stdout);
+	GError *error = NULL;
+	if (!export_request(bus, late->handle, &error)) {
+		g_printerr("fake-portal: could not export %s: %s\n", late->handle, error->message);
+		g_clear_error(&error);
+	}
 	g_dbus_method_invocation_return_value(late->invocation, g_variant_new("(o)", late->handle));
-	schedule_response(late->sender, late->handle, 0, FALSE);
+	schedule_response(late->sender, late->handle, 0, FALSE, TRUE);
 	g_free(late->sender);
 	g_free(late);
 	return G_SOURCE_REMOVE;
+}
+
+// --never-respond "late-grant": the Request object appears only now, and the
+// inhibition is granted at once.
+static gboolean grant_late(gpointer data) {
+	PendingResponse *pending = data;
+	GError *error = NULL;
+	if (!export_request(bus, pending->handle, &error)) {
+		g_printerr("fake-portal: could not export %s: %s\n", pending->handle, error->message);
+		g_clear_error(&error);
+	}
+	printf("fake-portal: late grant on %s\n", pending->handle);
+	fflush(stdout);
+	return emit_response(pending);
 }
 
 // Tells the client which request it closed, through the one signal it
@@ -685,18 +762,21 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		const gboolean other = g_variant_lookup(options, "reason", "&s", &reason) &&
 				g_strcmp0(reason, "smoke-other") == 0;
 		g_variant_unref(options);
-		GError *error = NULL;
-		GDBusInterfaceInfo *request_interface = g_dbus_node_info_lookup_interface(
-				introspection, "org.freedesktop.portal.Request");
-		g_dbus_connection_register_object(connection, handle, request_interface,
-				&VTABLE, NULL, NULL, &error);
-		if (error != NULL) {
-			g_dbus_method_invocation_return_gerror(invocation, error);
-			g_clear_error(&error);
-			g_free(handle);
+		const gboolean late_grant = never_respond && g_strcmp0(reason, "late-grant") == 0;
+		const gboolean grant_after_close = never_respond && g_strcmp0(reason, "grant-after-close") == 0;
+		if (late_grant) {
+			// Replies with a handle whose object does not exist yet, like a
+			// portal still handling the call in a thread.
+			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+			PendingResponse *pending = g_new0(PendingResponse, 1);
+			pending->handle = handle;
+			pending->sender = g_strdup(sender);
+			pending->is_inhibit = TRUE;
+			g_timeout_add_full(G_PRIORITY_DEFAULT, LATE_GRANT_MS, grant_late, pending, pending_response_free);
 			return;
 		}
 		if (slow_inhibit_reply_ms > 0) {
+			// Exported only when the reply goes out; see reply_late_inhibit().
 			LateInhibit *late = g_new0(LateInhibit, 1);
 			late->invocation = invocation;
 			late->handle = handle;
@@ -704,8 +784,26 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			g_timeout_add(slow_inhibit_reply_ms, reply_late_inhibit, late);
 			return;
 		}
+		GError *error = NULL;
+		if (!export_request(connection, handle, &error)) {
+			g_dbus_method_invocation_return_gerror(invocation, error);
+			g_clear_error(&error);
+			g_free(handle);
+			return;
+		}
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
-		schedule_response(sender, handle, other ? 2 : 0, other);
+		if (grant_after_close) {
+			// Its Response is sent from the Close handler.
+			g_hash_table_add(grant_after_close_requests, handle);
+			return;
+		}
+		if (never_respond) {
+			printf("fake-portal: never answering %s\n", handle);
+			fflush(stdout);
+			g_free(handle);
+			return;
+		}
+		schedule_response(sender, handle, other ? 2 : 0, other, TRUE);
 		return;
 	}
 
@@ -717,12 +815,27 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		g_variant_unref(options);
 		const gchar *window = NULL;
 		g_variant_get_child(parameters, 0, "&s", &window);
+		if (never_respond) {
+			GError *error = NULL;
+			g_free(session);
+			if (!export_request(connection, handle, &error)) {
+				g_dbus_method_invocation_return_gerror(invocation, error);
+				g_clear_error(&error);
+				g_free(handle);
+				return;
+			}
+			printf("fake-portal: never answering %s\n", handle);
+			fflush(stdout);
+			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+			g_free(handle);
+			return;
+		}
 		if (g_strcmp0(window, "smoke-refuse") == 0) {
 			// The portal is up, but its backend could not start a monitor: the
 			// request ends with response 2 and no session exists.
 			g_free(session);
 			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
-			schedule_response(sender, handle, 2, FALSE);
+			schedule_response(sender, handle, 2, FALSE, FALSE);
 			return;
 		}
 		GError *error = NULL;
@@ -793,10 +906,28 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			g_strcmp0(method_name, "Close") == 0) {
 		printf("fake-portal: Request.Close on %s\n", object_path);
 		fflush(stdout);
+		gchar *path = g_strdup(object_path);
+		gpointer id = NULL;
+		g_hash_table_add(closed_requests, g_strdup(path));
+		g_hash_table_remove(held_inhibitions, path);
 		g_dbus_method_invocation_return_value(invocation, NULL);
-		if (slow_inhibit_reply_ms > 0) {
-			report_request_closed(sender, object_path);
+		if (reports_closes()) {
+			report_request_closed(sender, path);
 		}
+		if (g_hash_table_lookup_extended(request_objects, path, NULL, &id)) {
+			g_dbus_connection_unregister_object(connection, GPOINTER_TO_UINT(id));
+			g_hash_table_remove(request_objects, path);
+		}
+		if (g_hash_table_contains(grant_after_close_requests, path)) {
+			// The rule-breaking Response, after the close was accepted.
+			PendingResponse *pending = g_new0(PendingResponse, 1);
+			pending->handle = g_strdup(path);
+			pending->sender = g_strdup(sender);
+			pending->is_inhibit = TRUE;
+			pending->after_close = TRUE;
+			g_timeout_add_full(G_PRIORITY_DEFAULT, 300, emit_response, pending, pending_response_free);
+		}
+		g_free(path);
 		return;
 	}
 
@@ -813,9 +944,22 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 				g_timeout_add(100, quit_loop, NULL);
 				return;
 			}
+			if (never_respond) {
+				// Waits on a user who never answers. The object exists, so
+				// the client can still close it.
+				GError *error = NULL;
+				if (!export_request(connection, handle, &error)) {
+					g_printerr("fake-portal: could not export %s: %s\n", handle, error->message);
+					g_clear_error(&error);
+				}
+				printf("fake-portal: never answering %s\n", handle);
+				fflush(stdout);
+				g_free(handle);
+				return;
+			}
 			// Reported as cancelled so the test can tell a real response code
 			// apart from a locally synthesised one.
-			schedule_response(sender, handle, 1, FALSE);
+			schedule_response(sender, handle, 1, FALSE, FALSE);
 			return;
 		}
 		if (g_strcmp0(method_name, "SchemeSupported") == 0) {
@@ -847,6 +991,15 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 					action != NULL ? action : "(none)");
 			fflush(stdout);
 			g_dbus_method_invocation_return_value(invocation, NULL);
+			if (g_strcmp0(id, "fixture-held-inhibitions") == 0) {
+				GVariantBuilder held;
+				g_variant_builder_init(&held, G_VARIANT_TYPE("av"));
+				g_variant_builder_add(&held, "v", g_variant_new_int32((gint32)g_hash_table_size(held_inhibitions)));
+				g_dbus_connection_emit_signal(bus, sender, PORTAL_PATH, "org.freedesktop.portal.Notification",
+						"ActionInvoked", g_variant_new("(ss@av)", id, "held", g_variant_builder_end(&held)), NULL);
+				g_free(action);
+				return;
+			}
 			ScheduledAction *scheduled = g_new0(ScheduledAction, 1);
 			scheduled->id = g_strdup(id);
 			scheduled->action = action;
@@ -1017,6 +1170,8 @@ int main(int argc, char **argv) {
 			i++;
 		} else if (g_strcmp0(option, "--slow-inhibit-reply") == 0 && value != NULL && parse_uint(value, &slow_inhibit_reply_ms)) {
 			i++;
+		} else if (g_strcmp0(option, "--never-respond") == 0) {
+			never_respond = TRUE;
 		} else if (g_strcmp0(option, "--first-get-delay") == 0 && value != NULL && parse_uint(value, &first_get_delay_ms)) {
 			i++;
 		} else if (g_strcmp0(option, "--gamemode-other-active") == 0) {
@@ -1044,6 +1199,10 @@ int main(int argc, char **argv) {
 	}
 
 	registered_pids = g_hash_table_new(g_direct_hash, g_direct_equal);
+	request_objects = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	closed_requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	held_inhibitions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	grant_after_close_requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	loop = g_main_loop_new(NULL, FALSE);
 	owner_id = g_bus_own_name(G_BUS_TYPE_SESSION, "org.freedesktop.portal.Desktop",
 			G_BUS_NAME_OWNER_FLAGS_NONE, on_bus_acquired, on_name_acquired, on_name_lost,
@@ -1058,5 +1217,9 @@ int main(int argc, char **argv) {
 	g_main_loop_unref(loop);
 	g_dbus_node_info_unref(introspection);
 	g_hash_table_unref(registered_pids);
+	g_hash_table_unref(request_objects);
+	g_hash_table_unref(closed_requests);
+	g_hash_table_unref(held_inhibitions);
+	g_hash_table_unref(grant_after_close_requests);
 	return 0;
 }

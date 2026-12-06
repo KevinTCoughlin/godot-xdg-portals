@@ -454,6 +454,10 @@ void XdgPortalNative::subscribe_all() {
 }
 
 void XdgPortalNative::unsubscribe_all() {
+	if (request_sweep != nullptr) {
+		g_source_destroy(request_sweep);
+		request_sweep = nullptr;
+	}
 	for (guint *id : { &response_subscription, &power_saver_subscription, &action_invoked_subscription,
 				 &inhibit_state_subscription, &session_closed_subscription }) {
 		if (*id != 0) {
@@ -876,7 +880,7 @@ int XdgPortalNative::game_mode_unregister(int p_pid) {
 
 // --- Requests ---------------------------------------------------------------
 
-String XdgPortalNative::begin_request(String &r_token, const char *p_context) {
+String XdgPortalNative::begin_request(String &r_token, const char *p_context, bool p_interactive) {
 	const String unique = sanitized_unique_name(connection);
 	if (unique.is_empty()) {
 		return String();
@@ -892,6 +896,9 @@ String XdgPortalNative::begin_request(String &r_token, const char *p_context) {
 	request.path = handle;
 	request.context = String::utf8(p_context);
 	request.is_inhibit = g_strcmp0(p_context, "Inhibit.Inhibit") == 0;
+	if (!p_interactive) {
+		request.deadline_us = g_get_monotonic_time() + (static_cast<gint64>(REQUEST_DEADLINE_MS) * 1000);
+	}
 	requests[handle] = request;
 	request_paths[handle] = handle;
 	calls_in_flight++;
@@ -917,12 +924,22 @@ void XdgPortalNative::call_portal_async(const char *p_interface, const char *p_m
 	call->payload->owner = this;
 	call->payload->handle = p_handle;
 
-	run_on_worker([this, p_interface, p_method, call]() {
+	bool has_deadline = false;
+	{
+		const std::scoped_lock guard(state_mutex);
+		const auto it = requests.find(p_handle);
+		has_deadline = it != requests.end() && it->second.deadline_us != 0;
+	}
+
+	run_on_worker([this, p_interface, p_method, call, has_deadline]() {
 		// The call takes the payload; the parameters are released with `call`.
 		g_dbus_connection_call(connection, PORTAL_BUS_NAME, PORTAL_OBJECT_PATH, p_interface,
 				p_method, call->params.get(), G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE,
 				SYNC_CALL_TIMEOUT_MS, cancellable, &XdgPortalNative::on_request_call_finished,
 				call->payload.release());
+		if (has_deadline) {
+			arm_request_sweep();
+		}
 	});
 }
 
@@ -950,12 +967,15 @@ void XdgPortalNative::on_request_call_finished(GObject *p_source, GAsyncResult *
 void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_error) {
 	// No reply in time is not a refusal: the portal may still be working on
 	// the call, and a late Inhibit that succeeds holds an inhibition nobody
-	// would close. Keep the request routed so that Response can be undone.
+	// would close. Give up on it the way a missed deadline does: close it, and
+	// keep it routed until the portal confirms the close, so a success that
+	// overtakes the close is still undone.
 	const bool unanswered = p_error != nullptr &&
 			(g_error_matches(p_error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
 					g_error_matches(p_error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY));
 	bool owned = false;
 	String call_context;
+	String path;
 	{
 		const std::scoped_lock guard(state_mutex);
 		calls_in_flight--;
@@ -965,8 +985,9 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		owned = it != requests.end();
 		if (owned) {
 			call_context = it->second.context;
+			path = it->second.path;
 			if (unanswered) {
-				it->second.abandoned = true;
+				abandon_locked(it->second, g_get_monotonic_time());
 			} else {
 				forget_request_locked(p_handle);
 			}
@@ -978,6 +999,10 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 	const bool cancelled = p_error != nullptr && g_error_matches(p_error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
 	if (!owned || cancelled) {
 		return;
+	}
+	if (unanswered) {
+		send_abandon_close(p_handle, path);
+		arm_request_sweep();
 	}
 	emit_error(call_context, p_error != nullptr ? String::utf8(p_error->message) : String("The portal call failed."));
 	// Complete the request locally: a caller waiting on `request_completed`
@@ -1104,7 +1129,7 @@ String XdgPortalNative::inhibit(int p_flags, const String &p_reason, const Strin
 	}
 
 	String token;
-	String handle = begin_request(token, "Inhibit.Inhibit");
+	String handle = begin_request(token, "Inhibit.Inhibit", false);
 	if (handle.is_empty()) {
 		return String();
 	}
@@ -1173,7 +1198,7 @@ String XdgPortalNative::create_inhibit_monitor(const String &p_parent_window) {
 	}
 
 	String token;
-	String handle = begin_request(token, "Inhibit.CreateMonitor");
+	String handle = begin_request(token, "Inhibit.CreateMonitor", false);
 	if (handle.is_empty()) {
 		return String();
 	}
@@ -1236,6 +1261,128 @@ void XdgPortalNative::release_abandoned(const String &p_path, const Dictionary &
 		g_dbus_connection_call(connection, PORTAL_BUS_NAME, session.utf8().get_data(), IFACE_SESSION,
 				"Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
 	}
+}
+
+void XdgPortalNative::abandon_locked(Request &p_request, gint64 p_now_us) {
+	p_request.abandoned = true;
+	p_request.forget_at_us = p_now_us + (static_cast<gint64>(REQUEST_DEADLINE_MS) * 1000);
+}
+
+void XdgPortalNative::send_abandon_close(const String &p_handle, const String &p_path) {
+	if (shutting_down.load() || !g_variant_is_object_path(p_path.utf8().get_data())) {
+		return;
+	}
+	XDGP_LOG("closing %s, given up on\n", p_path.utf8().get_data());
+	auto payload = std::make_unique<RequestCallContext>();
+	payload->owner = this;
+	payload->handle = p_handle;
+	g_dbus_connection_call(connection, PORTAL_BUS_NAME, p_path.utf8().get_data(), IFACE_REQUEST, "Close",
+			nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, SYNC_CALL_TIMEOUT_MS, cancellable,
+			&XdgPortalNative::on_abandon_close_finished, payload.release());
+}
+
+void XdgPortalNative::on_abandon_close_finished(GObject *p_source, GAsyncResult *p_result, gpointer p_user_data) {
+	const std::unique_ptr<RequestCallContext> payload(static_cast<RequestCallContext *>(p_user_data));
+	GError *error = nullptr;
+	GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(p_source), p_result, &error);
+	if (reply == nullptr) {
+		// The Request object does not exist (yet): the portal has not finished
+		// the call, or ended the request on its own. A Response would have
+		// arrived before this error, so if it is coming at all, the call is
+		// still being handled. Stay routed until `forget_at_us`, so a late
+		// success is released; the sweep closes it once more then.
+		XDGP_LOG("Close for abandoned %s failed: %s\n", payload->handle.utf8().get_data(),
+				error != nullptr ? error->message : "?");
+		g_clear_error(&error);
+		return;
+	}
+	g_variant_unref(reply);
+	// Closed. By specification no Response follows a Close, and one sent
+	// before it has already been delivered: the portal's messages arrive in
+	// order. Nothing is left to route.
+	XDGP_LOG("abandoned %s closed\n", payload->handle.utf8().get_data());
+	XdgPortalNative *self = payload->owner;
+	const std::scoped_lock guard(self->state_mutex);
+	const auto it = self->requests.find(payload->handle);
+	if (it != self->requests.end() && it->second.abandoned) {
+		self->forget_request_locked(payload->handle);
+	}
+}
+
+void XdgPortalNative::arm_request_sweep() {
+	if (request_sweep != nullptr || shutting_down.load() || context == nullptr) {
+		return;
+	}
+	GSource *source = g_timeout_source_new(REQUEST_SWEEP_INTERVAL_MS);
+	g_source_set_callback(source, &XdgPortalNative::on_request_sweep, this, nullptr);
+	g_source_attach(source, context);
+	// The context keeps the only reference; the pointer stays valid while the
+	// source is attached, which is until on_request_sweep() removes it or
+	// unsubscribe_all() destroys it.
+	g_source_unref(source);
+	request_sweep = source;
+}
+
+gboolean XdgPortalNative::on_request_sweep(gpointer p_user_data) {
+	auto *self = static_cast<XdgPortalNative *>(p_user_data);
+	if (self->shutting_down.load() || !self->sweep_requests()) {
+		self->request_sweep = nullptr;
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+bool XdgPortalNative::sweep_requests() {
+	struct GivenUp {
+		String handle;
+		String path;
+		String context;
+	};
+	std::vector<GivenUp> given_up;
+	std::vector<String> final_closes;
+	bool waiting = false;
+	const gint64 now = g_get_monotonic_time();
+	{
+		const std::scoped_lock guard(state_mutex);
+		std::vector<String> forgotten;
+		for (auto &entry : requests) {
+			Request &request = entry.second;
+			if (request.abandoned) {
+				if (now >= request.forget_at_us) {
+					// Never confirmed closed. Ask once more, in case the object
+					// appeared since, and stop tracking it either way.
+					final_closes.push_back(request.path);
+					forgotten.push_back(entry.first);
+				} else {
+					waiting = true;
+				}
+			} else if (!request.answered && request.deadline_us != 0) {
+				if (now >= request.deadline_us) {
+					abandon_locked(request, now);
+					given_up.push_back(GivenUp{ entry.first, request.path, request.context });
+				}
+				waiting = true;
+			}
+		}
+		for (const String &handle : forgotten) {
+			forget_request_locked(handle);
+		}
+	}
+	for (const String &path : final_closes) {
+		XDGP_LOG("forgetting %s, its close never confirmed\n", path.utf8().get_data());
+		if (g_variant_is_object_path(path.utf8().get_data())) {
+			g_dbus_connection_call(connection, PORTAL_BUS_NAME, path.utf8().get_data(), IFACE_REQUEST,
+					"Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+		}
+	}
+	for (const GivenUp &request : given_up) {
+		XDGP_LOG("%s missed its deadline\n", request.handle.utf8().get_data());
+		emit_error(request.context,
+				vformat("The portal did not answer within %d ms.", REQUEST_DEADLINE_MS));
+		emit_request_completed(request.handle, static_cast<int>(RESPONSE_OTHER), Dictionary());
+		send_abandon_close(request.handle, request.path);
+	}
+	return waiting;
 }
 
 void XdgPortalNative::on_inhibit_state_changed(GDBusConnection * /*p_connection*/, const gchar * /*p_sender*/,
@@ -1424,7 +1571,9 @@ String XdgPortalNative::open_uri(const String &p_uri, bool p_ask, const String &
 	}
 
 	String token;
-	String handle = begin_request(token, "OpenURI.OpenURI");
+	// Interactive even with ask false: the portal shows its chooser when there
+	// is no default handler, and may ask before opening, so no deadline.
+	String handle = begin_request(token, "OpenURI.OpenURI", true);
 	if (handle.is_empty()) {
 		return String();
 	}
