@@ -211,8 +211,10 @@ The monitor follows the portal:
   `session_monitor_changed(false)` fires.
 - **A new instance appears:** the monitor is asked of it, and becomes active
   again when that instance answers.
-- **The portal closes the session itself** (`Session::Closed`), or refuses the
-  request: this emits `portal_error`, and the monitor is not asked for again.
+- **The portal closes the session itself** (`Session::Closed`), or the running
+  portal refuses or fails the request (any response but success, or success
+  without a session): this emits `portal_error`, and the monitor is not asked
+  for again. `start_session_monitor()` can be called again to retry.
 
 `stop_session_monitor()` closes the session with
 `org.freedesktop.portal.Session.Close`. It returns `false` when there was
@@ -315,7 +317,9 @@ attaches one of its own.
 If an interactive call fails outright, or the portal service exits or is
 replaced before answering, the addon still emits `request_completed` for its
 handle with `Response.OTHER` (and a `portal_error` saying why), so a caller
-waiting on a handle is never stranded. An inhibit that had already succeeded
+waiting on a handle is never stranded. A call that times out is reported the
+same way, and if the portal grants it later, the addon closes it: `OTHER`
+never leaves an inhibition behind. An inhibit that had already succeeded
 emits `request_completed` a second time, with `Response.OTHER`, when that
 happens. The first emission granted the inhibition. The second says the
 handle is dead; the session inhibitor may outlive it.
@@ -362,7 +366,9 @@ mock.complete_request(handle, DesktopServices.Response.SUCCESS)
 
 `DesktopServicesMockBackend` records every call in `calls` (and `calls_to(method)`),
 answers from its `next_*` fields, and can emit any backend signal on demand via
-`complete_request()`, `emit_power_saver()`, `emit_action()` and `emit_error()`.
+`complete_request()`, `emit_power_saver()`, `emit_action()`, `emit_error()`,
+`emit_portal_presence()`, `emit_game_mode_daemon_presence()`,
+`emit_inhibit_state()` and `emit_session_closed()`.
 
 `DesktopServicesNullBackend` is the other injectable backend: it is what the facade
 selects wherever portals cannot exist, and it is useful for asserting that a

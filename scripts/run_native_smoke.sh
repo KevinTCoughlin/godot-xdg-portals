@@ -34,6 +34,10 @@
 #   stale-read   The portal emits power-saver enabled, then answers the Get
 #                with disabled, and keeps answering that way. The cache must
 #                stay enabled: the reply is older than the signal.
+#   slow-reply   The portal holds its Inhibit reply past the client's
+#                timeout, then grants the inhibition anyway. The request
+#                completes as OTHER, and the client must close what the
+#                late grant left behind.
 #   wedged-bus   The extension is pointed at a socket that accepts connections
 #                and never answers; connecting must give up in bounded time.
 #                Godot itself keeps the real session bus: it talks D-Bus too,
@@ -54,7 +58,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-ALL_MODES=(default immediate slow-start restart gamemode-restart stale-read wedged-bus)
+ALL_MODES=(default immediate slow-start restart gamemode-restart stale-read slow-reply wedged-bus)
 MODES=()
 SANITIZE=0
 while [[ $# -gt 0 ]]; do
@@ -68,7 +72,7 @@ while [[ $# -gt 0 ]]; do
 			MODES+=("$2")
 			shift 2
 			;;
-		-h|--help) sed -n '6,46p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
+		-h|--help) sed -n '6,50p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
 		*) echo "Unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -198,6 +202,7 @@ run_session_pass() {
 		restart) options=(--exit-after-open-uri) ;;
 		gamemode-restart) options=(--gamemode-daemon-restart) ;;
 		stale-read) options=(--stale-power-get) ;;
+		slow-reply) options=(--slow-inhibit-reply 2600) ;;
 	esac
 
 	if [[ "$mode" == "restart" ]]; then

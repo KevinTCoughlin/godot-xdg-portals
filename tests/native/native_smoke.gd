@@ -67,6 +67,7 @@ func _initialize() -> void:
 			_check_notification_sync()
 			_check_teardown_mid_request()
 			await _check_async_paths()
+			await _check_failed_session_monitor()
 			await _check_session_monitor()
 		"slow-start":
 			await _check_slow_start()
@@ -76,6 +77,8 @@ func _initialize() -> void:
 			await _check_game_mode_daemon_restart()
 		"stale-read":
 			_check_stale_power_read()
+		"slow-reply":
+			await _check_slow_reply()
 		_:
 			_fail("unknown smoke mode '%s'" % _mode)
 	_finish()
@@ -272,6 +275,30 @@ func _check_async_paths() -> void:
 	await _check_power_saver_transition()
 
 
+## A running portal ends CreateMonitor with response 2. That is a failure to
+## report, not a restart to wait out: no presence change follows it.
+func _check_failed_session_monitor() -> void:
+	var errors: Array = []
+	var record := func(context: String, message: String) -> void: errors.append([context, message])
+	_portal.portal_error.connect(record)
+	var changes: Array = []
+	var record_change := func(active: bool) -> void: changes.append(active)
+	_portal.session_monitor_changed.connect(record_change)
+
+	_expect(_portal.start_session_monitor("smoke-refuse"), "CreateMonitor should start")
+	var deadline := Time.get_ticks_msec() + 3000
+	while errors.is_empty() and Time.get_ticks_msec() < deadline:
+		await create_timer(0.05).timeout
+	_expect(
+		errors.size() == 1 and errors[0][0] == "Inhibit.CreateMonitor",
+		"a monitor the portal could not start is reported, got %s" % [errors]
+	)
+	_expect(changes.is_empty(), "and nothing became active, got %s" % [changes])
+	_expect(not _portal.stop_session_monitor(), "so there is no monitor left to stop")
+	_portal.portal_error.disconnect(record)
+	_portal.session_monitor_changed.disconnect(record_change)
+
+
 ## CreateMonitor through to Session.Close. The fake portal reports the session
 ## running, then locks the screen and queries the end of the session. It sends
 ## ENDING only once a QueryEndResponse names this session, so seeing ENDING
@@ -419,6 +446,19 @@ func _check_slow_start() -> void:
 ## The portal exits after answering OpenURI, without ever sending its
 ## Response, and a fresh instance takes its place.
 func _check_restart() -> void:
+	# A monitor active before the crash must be asked of the new instance:
+	# the requests the exit ends are reported after the name is lost, so they
+	# do not read as a refusal from a running portal.
+	var monitor_changes: Array = []
+	var record_monitor := func(active: bool) -> void: monitor_changes.append(active)
+	_portal.session_monitor_changed.connect(record_monitor)
+	_expect(_portal.start_session_monitor(), "CreateMonitor should start")
+	var monitor_errors: Array = []
+	var record_error := func(context: String, _message: String) -> void:
+		if context == "Inhibit.CreateMonitor":
+			monitor_errors.append(context)
+	_portal.portal_error.connect(record_error)
+
 	# Granted before the crash, so the restart has an inhibition to drop. A
 	# caller that only saw the success would keep believing the session is
 	# inhibited after the Request object died with the old portal.
@@ -481,6 +521,55 @@ func _check_restart() -> void:
 	_expect(inhibit_result[0] == handle, "its completion uses the caller's handle")
 	_expect(inhibit_result[1] == _portal.Response.SUCCESS, "and the new instance answers 0")
 	_expect(_portal.close_request(handle), "Close reaches the restarted portal")
+
+	var deadline := Time.get_ticks_msec() + 3000
+	while monitor_changes != [true, false, true] and Time.get_ticks_msec() < deadline:
+		await create_timer(0.05).timeout
+	_expect(
+		monitor_changes == [true, false, true],
+		(
+			"the session monitor ends with the old portal and is active again, got %s"
+			% [monitor_changes]
+		)
+	)
+	_expect(monitor_errors.is_empty(), "and the restart is not reported as a refusal")
+	_portal.session_monitor_changed.disconnect(record_monitor)
+	_portal.portal_error.disconnect(record_error)
+
+
+## The portal holds the Inhibit reply past SYNC_CALL_TIMEOUT_MS, then grants
+## the inhibition. The caller is told OTHER, so it holds no handle to close:
+## the client itself must close the request the late grant created, or the
+## session stays inhibited until the game exits. The fixture reports every
+## Request.Close as an ActionInvoked named "fixture-request-closed".
+func _check_slow_reply() -> void:
+	var completions: Array = []
+	var record := func(handle: String, response: int, _r: Dictionary) -> void:
+		completions.append([handle, response])
+	_portal.request_completed.connect(record)
+	var closed: Array = []
+	var record_close := func(id: String, _action: String, parameters: Array) -> void:
+		if id == "fixture-request-closed":
+			closed.append_array(parameters)
+	_portal.notification_action_invoked.connect(record_close)
+
+	var handle: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "Slow portal")
+	_expect(handle != "", "inhibit should return a handle")
+	# The reply is held 2.6 s; the client gives up at 2 s. Wait past the late
+	# grant and its Response for whatever the client does about it.
+	var deadline := Time.get_ticks_msec() + 5000
+	while closed.is_empty() and Time.get_ticks_msec() < deadline:
+		await create_timer(0.1).timeout
+	_expect(
+		completions == [[handle, _portal.Response.OTHER]],
+		"the timed-out call completes once, as OTHER, got %s" % [completions]
+	)
+	_expect(
+		closed == [handle],
+		"the request the late grant created is closed by the client, got %s" % [closed]
+	)
+	_portal.request_completed.disconnect(record)
+	_portal.notification_action_invoked.disconnect(record_close)
 
 
 ## gamemoded restarts after this process registered, and forgets the pid. The
