@@ -29,6 +29,11 @@ signal portal_error(context: String, message: String)
 ## The native backend emits this. Other backends never do, which is the same
 ## as a portal that stays up for the whole session: the facade only refreshes
 ## capabilities when a new owner appears.
+##
+## A backend that emits it does so before it completes, with
+## [code]Response.OTHER[/code], the requests the change ended. The facade
+## relies on that order to tell a request lost to a restart from one the
+## running portal ended.
 signal portal_presence_changed(available: bool)
 
 ## Emitted when the GameMode daemon ([code]gamemoded[/code]) goes away or a new

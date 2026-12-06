@@ -715,6 +715,16 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		gchar *handle = request_path_for(sender, options);
 		gchar *session = session_path_for(sender, options);
 		g_variant_unref(options);
+		const gchar *window = NULL;
+		g_variant_get_child(parameters, 0, "&s", &window);
+		if (g_strcmp0(window, "smoke-refuse") == 0) {
+			// The portal is up, but its backend could not start a monitor: the
+			// request ends with response 2 and no session exists.
+			g_free(session);
+			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+			schedule_response(sender, handle, 2, FALSE);
+			return;
+		}
 		GError *error = NULL;
 		g_dbus_connection_register_object(connection, session,
 				g_dbus_node_info_lookup_interface(introspection, "org.freedesktop.portal.Session"),

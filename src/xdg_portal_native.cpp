@@ -570,10 +570,9 @@ void XdgPortalNative::on_portal_appeared(GDBusConnection * /*p_connection*/, con
 	if (replaced) {
 		// Requests are per instance: whatever the old one had not answered, it
 		// never will, and an inhibition it had granted died with it.
-		self->fail_pending_requests("The portal service was replaced before answering.",
-				"The inhibition ended because the portal service was replaced.");
 		self->refresh_power_saver_async();
-		self->emit_portal_presence(true);
+		self->fail_pending_requests("The portal service was replaced before answering.",
+				"The inhibition ended because the portal service was replaced.", true);
 	}
 }
 
@@ -597,8 +596,7 @@ void XdgPortalNative::on_portal_vanished(GDBusConnection * /*p_connection*/, con
 	XDGP_LOG("portal name has no owner%s\n", was_owned ? " (it went away)" : "");
 	if (was_owned) {
 		self->fail_pending_requests("The portal service went away before answering.",
-				"The inhibition ended because the portal service went away.");
-		self->emit_portal_presence(false);
+				"The inhibition ended because the portal service went away.", false);
 	}
 }
 
@@ -642,7 +640,8 @@ void XdgPortalNative::on_game_mode_daemon_vanished(GDBusConnection * /*p_connect
 	}
 }
 
-void XdgPortalNative::fail_pending_requests(const String &p_reason, const String &p_inhibit_reason) {
+void XdgPortalNative::fail_pending_requests(const String &p_reason, const String &p_inhibit_reason,
+		bool p_available) {
 	std::vector<std::pair<String, String>> failed;
 	std::vector<String> dropped_inhibitions;
 	{
@@ -665,6 +664,11 @@ void XdgPortalNative::fail_pending_requests(const String &p_reason, const String
 		request_paths.clear();
 		unclaimed_responses.clear();
 	}
+	// Announced before the failures, which are all queued behind it: a
+	// listener then knows these OTHERs come from the change, not from a
+	// portal that answered. Collected first, so a request the listener starts
+	// against the new instance is not among them.
+	emit_portal_presence(p_available);
 	for (const auto &request : failed) {
 		XDGP_LOG("failing %s: %s\n", request.first.utf8().get_data(), p_reason.utf8().get_data());
 		emit_error(request.second, p_reason);

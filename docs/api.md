@@ -211,8 +211,10 @@ The monitor follows the portal:
   `session_monitor_changed(false)` fires.
 - **A new instance appears:** the monitor is asked of it, and becomes active
   again when that instance answers.
-- **The portal closes the session itself** (`Session::Closed`), or refuses the
-  request: this emits `portal_error`, and the monitor is not asked for again.
+- **The portal closes the session itself** (`Session::Closed`), or the running
+  portal refuses or fails the request (any response but success, or success
+  without a session): this emits `portal_error`, and the monitor is not asked
+  for again. `start_session_monitor()` can be called again to retry.
 
 `stop_session_monitor()` closes the session with
 `org.freedesktop.portal.Session.Close`. It returns `false` when there was

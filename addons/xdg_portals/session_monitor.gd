@@ -195,15 +195,20 @@ func _on_created(response: int, results: Dictionary) -> void:
 	_early = []
 	var session := str(results.get("session_handle", "")) if response == _RESPONSE_SUCCESS else ""
 	if session.is_empty():
+		# A request lost to a portal restart never gets here: the backend
+		# reports the presence change first, which abandons it. Any other
+		# ending is the running portal's answer, and asking again would get
+		# the same one.
+		_wanted = false
 		match response:
 			_RESPONSE_SUCCESS:
-				_wanted = false
 				error.emit("Inhibit.CreateMonitor", "The portal answered without a session handle.")
 			_RESPONSE_CANCELLED:
-				_wanted = false
 				error.emit("Inhibit.CreateMonitor", "The session monitor was refused.")
-			# OTHER is how a request ends when the portal goes away first; the
-			# monitor is wanted still, and the next instance is asked for it.
+			_:
+				error.emit(
+					"Inhibit.CreateMonitor", "The portal could not start the session monitor."
+				)
 		return
 	_session = session
 	active_changed.emit(true)

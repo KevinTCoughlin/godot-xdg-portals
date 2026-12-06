@@ -19,6 +19,16 @@ Before 1.0 the public API may change in a minor release.
   instead of being reported. The same applies to `OpenURI` and to the
   session monitor's `CreateMonitor`, whose late session is closed too. The
   native smoke test has a `slow-reply` mode for this.
+- **A session monitor the running portal fails is reported.** When
+  `CreateMonitor` ended with response 2 (`OTHER`) while the portal stayed
+  up, for instance because its backend could not start a monitor, the
+  facade took it for a request lost to a restart. Nothing was reported,
+  the monitor never became active, `stop_session_monitor()` still claimed
+  there was one to stop, and it was asked for again at the next portal
+  restart. It now emits `portal_error` and stops wanting the monitor, like
+  a cancelled request. To tell the two apart, the native backend now emits
+  `portal_presence_changed` before it completes the requests a restart
+  ended, rather than after, and the backend contract documents that order.
 - When `xdg-desktop-portal` exits or is replaced after `inhibit()`
   succeeded, the request handle is dead (`Response.OTHER`) and
   `Request.Close` has nothing to reach. The session inhibitor may outlive

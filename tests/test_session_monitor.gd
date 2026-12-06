@@ -251,23 +251,43 @@ func test_replacement_without_a_gap_restarts_the_monitor() -> void:
 
 
 func test_a_pending_request_lost_to_a_restart_is_asked_again() -> void:
-	assert_true(portal.start_session_monitor())
-	var first := _last_handle()
-	# The order the native backend uses: the request fails, then the name goes.
-	mock.complete_request(first, Facade.Response.OTHER)
-	mock.emit_portal_presence(false)
-	mock.emit_portal_presence(true)
-	assert_eq(mock.calls_to("create_inhibit_monitor").size(), 2)
-
-
-func test_a_refused_monitor_is_reported_and_not_retried() -> void:
 	var errors := capture(portal, "portal_error")
 	assert_true(portal.start_session_monitor())
-	mock.complete_request(_last_handle(), Facade.Response.CANCELLED)
-	assert_false(portal.is_session_monitor_active())
-	assert_eq(errors.size(), 1)
+	# The order the native backend uses: the name goes, then the request fails.
+	mock.emit_portal_presence(false)
+	mock.complete_request(_last_handle(), Facade.Response.OTHER)
 	mock.emit_portal_presence(true)
-	assert_eq(mock.calls_to("create_inhibit_monitor").size(), 1)
+	assert_eq(mock.calls_to("create_inhibit_monitor").size(), 2)
+	# A new owner without a gap: announced first, then the old request fails.
+	var pending := _last_handle()
+	mock.emit_portal_presence(true)
+	mock.complete_request(pending, Facade.Response.OTHER)
+	assert_eq(mock.calls_to("create_inhibit_monitor").size(), 3, "asked of the newest instance")
+	mock.complete_request(_last_handle(), Facade.Response.SUCCESS, {"session_handle": SESSION})
+	assert_true(portal.is_session_monitor_active())
+	assert_eq(errors.size(), 0, "losing the portal is not a refusal")
+
+
+## Any ending but success from a running portal is its answer: CANCELLED, or
+## OTHER when its backend could not start a monitor. Nothing restarts it.
+func test_a_refused_or_failed_monitor_is_reported_and_not_retried() -> void:
+	var errors := capture(portal, "portal_error")
+	var changes := capture(portal, "session_monitor_changed")
+	for response: int in [Facade.Response.CANCELLED, Facade.Response.OTHER]:
+		errors.clear()
+		var asked := mock.calls_to("create_inhibit_monitor").size()
+		assert_true(portal.start_session_monitor())
+		mock.complete_request(_last_handle(), response)
+		assert_false(portal.is_session_monitor_active())
+		assert_eq(errors.size(), 1, "response %d is reported" % response)
+		assert_false(portal.stop_session_monitor(), "there is no monitor left to stop")
+		mock.emit_portal_presence(true)
+		assert_eq(
+			mock.calls_to("create_inhibit_monitor").size(),
+			asked + 1,
+			"response %d is not asked again" % response
+		)
+	assert_eq(changes, [], "nothing became active")
 
 
 func test_success_without_a_session_handle_is_a_failure() -> void:

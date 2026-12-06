@@ -233,11 +233,13 @@ private:
 	// Closes, without waiting, what a late success granted to an abandoned
 	// request: the Request object, and the session it names if any. Worker only.
 	void release_abandoned(const godot::String &p_path, const godot::Dictionary &p_results);
-	// Completes every unanswered request with RESPONSE_OTHER, and every Inhibit
+	// Reports the portal name's new state as `portal_presence_changed`, then
+	// completes every unanswered request with RESPONSE_OTHER, and every Inhibit
 	// that had already succeeded as well: that inhibition is no longer held.
 	// `p_reason` is for requests that had not been answered; `p_inhibit_reason`
 	// is for inhibitions that had.
-	void fail_pending_requests(const godot::String &p_reason, const godot::String &p_inhibit_reason);
+	void fail_pending_requests(const godot::String &p_reason, const godot::String &p_inhibit_reason,
+			bool p_available);
 	void forget_request_locked(const godot::String &p_handle);
 	void emit_portal_presence(bool p_available);
 	void emit_game_mode_daemon_presence(bool p_available);
