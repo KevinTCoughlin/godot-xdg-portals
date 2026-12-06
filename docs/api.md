@@ -366,7 +366,9 @@ mock.complete_request(handle, DesktopServices.Response.SUCCESS)
 
 `DesktopServicesMockBackend` records every call in `calls` (and `calls_to(method)`),
 answers from its `next_*` fields, and can emit any backend signal on demand via
-`complete_request()`, `emit_power_saver()`, `emit_action()` and `emit_error()`.
+`complete_request()`, `emit_power_saver()`, `emit_action()`, `emit_error()`,
+`emit_portal_presence()`, `emit_game_mode_daemon_presence()`,
+`emit_inhibit_state()` and `emit_session_closed()`.
 
 `DesktopServicesNullBackend` is the other injectable backend: it is what the facade
 selects wherever portals cannot exist, and it is useful for asserting that a

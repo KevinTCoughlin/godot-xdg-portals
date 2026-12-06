@@ -47,15 +47,16 @@ no backend should have to repeat:
 
 It picks its backend on first use rather than only in `_ready()`, so an autoload
 that reaches `DesktopServices` from its own `_ready()` still gets a working facade.
-Leaving the tree releases any GameMode hold this facade registered, disconnects
-the backend, and shuts it down. The reference is dropped, so a later re-entry
+Leaving the tree releases any GameMode hold this facade registered, closes the
+session monitor, disconnects the backend, and shuts it down. The reference is dropped, so a later re-entry
 (the same node coming back after a plugin reload or a reparent) selects a
 backend again instead of calling through one whose native resources are gone.
 
 ## Layer 2 — backends
 
-`DesktopServicesBackend` is the contract: plain methods, six signals (including
-`portal_presence_changed` and `game_mode_daemon_presence_changed`), and an honest default for every one of them
+`DesktopServicesBackend` is the contract: plain methods, eight signals (including
+`portal_presence_changed`, `game_mode_daemon_presence_changed`,
+`inhibit_state_changed` and `session_closed`), and an honest default for every one of them
 (`-1`, `false`, `""`). Four implementations ship:
 
 | Backend | When | Behaviour |
@@ -132,7 +133,8 @@ regression test that keeps them honest.
 
 Only **non-interactive** calls are synchronous, and each has a bounded 2-second
 timeout (`SYNC_CALL_TIMEOUT_MS`): GameMode's three methods, `SchemeSupported`,
-the two Notification methods, and `Request.Close`. None of them show UI, so none
+the two Notification methods, `QueryEndResponse`, `Request.Close` and
+`Session.Close`. None of them show UI, so none
 of them can block on a human. `g_dbus_connection_call_sync()` drives its own
 temporary context, so these do not depend on the worker loop at all.
 
@@ -144,7 +146,8 @@ from that read is applied only when no change signal arrived while it was in
 flight: the signal is newer, and applying the reply afterwards would stick
 the game on the old mode until the next change.
 
-**Interactive** calls — `Inhibit` and `OpenURI` — are never synchronous. They
+**Interactive** calls — `Inhibit`, `CreateMonitor` and `OpenURI` — are never
+synchronous. They
 follow the portal request pattern:
 
 1. Generate a `handle_token` and derive the request object path from the
@@ -176,12 +179,13 @@ names) instead of reporting it. A caller told `OTHER` holds nothing.
 
 ### Portal lifecycle
 
-The worker subscribes to `PropertiesChanged` and `ActionInvoked`
-unconditionally, and watches the portal's bus name. The subscriptions name the
+The worker subscribes to `PropertiesChanged`, `ActionInvoked`,
+`Inhibit::StateChanged` and `Session::Closed` unconditionally, and watches the
+portal's bus name. The subscriptions name the
 portal's well-known name as their sender, so GLib follows whichever process owns
 it: a portal that was slow or absent at startup, or that restarts, is still
-heard. When the name's owner goes away or changes, pending requests are failed
-as above, and an Inhibit that had already succeeded is completed again with
+heard. When the name's owner goes away or changes, `portal_presence_changed`
+is emitted first, then pending requests are failed as above, and an Inhibit that had already succeeded is completed again with
 `Response.OTHER`. The handle is dead: the request object went with that
 instance, and `Request.Close` has nothing to reach. That says nothing about
 the session inhibitor. The portal's backend holds it, and one that outlives
