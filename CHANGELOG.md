@@ -40,6 +40,14 @@ Before 1.0 the public API may change in a minor release.
 
 ### Fixed
 
+- **An Inhibit whose Response overtook its call reply completes once.** If
+  the portal answered success and the call itself then failed or timed out,
+  the request completed a second time with `RESPONSE_OTHER`, and the held
+  inhibition was forgotten or closed behind the game's back.
+- **A held Response claimed out of order no longer leaks its results.**
+  Responses held for an in-flight call were kept in a `std::deque`; erasing
+  one from the middle move-assigned the rest, and godot-cpp 4.4's
+  `Dictionary` move-assignment leaks the value it overwrites.
 - **An inhibition granted after its call timed out is released.** When the
   portal took longer than two seconds to answer `Inhibit` (one still starting
   at login, say), the request completed with `Response.OTHER` and was

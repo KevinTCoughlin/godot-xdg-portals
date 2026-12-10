@@ -982,6 +982,15 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		// forgotten at teardown.
 		const auto it = requests.find(p_handle);
 		owned = it != requests.end();
+		// A Response that overtook this reply already completed the request:
+		// it must not complete a second time, and a successful Inhibit must
+		// stay held rather than be forgotten or closed behind the game's back.
+		if (owned && it->second.answered) {
+			if (calls_in_flight == 0) {
+				unclaimed_responses.clear();
+			}
+			return;
+		}
 		if (owned) {
 			call_context = it->second.context;
 			if (unanswered) {
