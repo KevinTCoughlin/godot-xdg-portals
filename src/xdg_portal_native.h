@@ -56,8 +56,12 @@ namespace xdg_portals {
 // the portal confirms the close. A late success that still arrives is closed,
 // not reported, so OTHER never leaves anything held. An Inhibit that had
 // already succeeded is completed again the same way if that portal instance
-// exits: the inhibition died with it, and the caller must be told rather than
-// left holding a dead handle.
+// exits. The frontend Request dies with it, so the addon first closes the
+// backend Request at the same path: that Close is what releases the session
+// inhibitor, and the frontend can no longer send it. The caller is told the
+// handle is dead and, if it still wants the session inhibited, calls
+// inhibit() again. Inside Flatpak the backend name is not visible, so that
+// Close cannot be sent and the session inhibitor may outlive the handle.
 class XdgPortalNative : public godot::RefCounted {
 	// The macro body is godot-cpp's; its generated casts are not ours to restyle.
 	GDCLASS(XdgPortalNative, godot::RefCounted) // NOLINT(misc-const-correctness,modernize-use-auto)
@@ -178,6 +182,13 @@ private:
 	// its owner then. Empty means unowned.
 	bool game_mode_daemon_seen = false;
 	godot::String game_mode_daemon_owner;
+	// Set while a portal name change is being applied. Closing a backend
+	// Request is synchronous and pumps this context, so another name event
+	// can arrive in the middle; it is kept and applied afterwards.
+	bool handling_portal_name_change = false;
+	bool portal_name_change_queued = false;
+	// Owner for the queued event. Empty means the name vanished.
+	godot::String queued_portal_owner;
 
 	godot::String unavailable_reason;
 
@@ -266,13 +277,35 @@ private:
 	// request whose close was never confirmed. Returns whether any request is
 	// still waiting on the sweep. Worker only.
 	bool sweep_requests();
+	// Applies one portal name event. `p_owner` empty means the name vanished.
+	// A reentrant event, from the synchronous backend Close below, is queued.
+	void dispatch_portal_name_change(const godot::String &p_owner);
+	void apply_portal_name_change(const godot::String &p_owner);
+	// The three sentences a portal-name change reports. One value, so the
+	// sentences cannot be passed in the wrong order.
+	struct PortalLossReasons {
+		// Requests the old instance had not answered.
+		godot::String pending;
+		// Inhibitions whose backend request was closed, or that no surviving
+		// backend was holding.
+		godot::String inhibit_ended;
+		// Inhibitions whose backend request could not be closed.
+		godot::String inhibit_unreleased;
+	};
 	// Reports the portal name's new state as `portal_presence_changed`, then
 	// completes every unanswered request with RESPONSE_OTHER, and every Inhibit
-	// that had already succeeded as well: that inhibition is no longer held.
-	// `p_reason` is for requests that had not been answered; `p_inhibit_reason`
-	// is for inhibitions that had.
-	void fail_pending_requests(const godot::String &p_reason, const godot::String &p_inhibit_reason,
-			bool p_available);
+	// that had already succeeded as well. Before those signals, each Inhibit
+	// path is closed on the portal backends that outlive the frontend, so the
+	// session inhibitor is released when that Close can be delivered.
+	void fail_pending_requests(const PortalLossReasons &p_reasons, bool p_available);
+	// Closes each path on every running backend under IMPL_DESKTOP_BUS_NAME.
+	// Returns the paths a backend may still be holding. Worker only.
+	std::vector<godot::String> release_orphaned_inhibitions(const std::vector<godot::String> &p_paths);
+	void report_lost_requests(const std::vector<std::pair<godot::String, godot::String>> &p_failed,
+			const godot::String &p_reason);
+	void report_lost_inhibitions(const std::vector<std::pair<godot::String, godot::String>> &p_dropped,
+			const std::vector<godot::String> &p_unreleased, const godot::String &p_ended,
+			const godot::String &p_unreleased_reason);
 	void forget_request_locked(const godot::String &p_handle);
 	void emit_portal_presence(bool p_available);
 	void emit_game_mode_daemon_presence(bool p_available);

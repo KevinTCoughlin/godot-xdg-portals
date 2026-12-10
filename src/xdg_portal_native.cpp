@@ -12,11 +12,13 @@
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -556,28 +558,7 @@ void XdgPortalNative::on_portal_appeared(GDBusConnection * /*p_connection*/, con
 	if (self->shutting_down.load()) {
 		return;
 	}
-	const String owner = String::utf8(p_owner);
-	bool replaced = false;
-	{
-		const std::scoped_lock guard(self->state_mutex);
-		// The first report is the portal as found at startup; the constructor
-		// has already read its state. Any later owner is a new instance.
-		replaced = self->portal_owner_seen && self->portal_owner != owner;
-		self->portal_owner_seen = true;
-		self->portal_owner = owner;
-		if (replaced) {
-			self->portal_generation++;
-			self->cached_versions.clear();
-		}
-	}
-	XDGP_LOG("portal owned by %s%s\n", p_owner, replaced ? " (new instance)" : "");
-	if (replaced) {
-		// Requests are per instance: whatever the old one had not answered, it
-		// never will, and an inhibition it had granted died with it.
-		self->refresh_power_saver_async();
-		self->fail_pending_requests("The portal service was replaced before answering.",
-				"The inhibition ended because the portal service was replaced.", true);
-	}
+	self->dispatch_portal_name_change(String::utf8(p_owner));
 }
 
 void XdgPortalNative::on_portal_vanished(GDBusConnection * /*p_connection*/, const gchar * /*p_name*/,
@@ -586,21 +567,81 @@ void XdgPortalNative::on_portal_vanished(GDBusConnection * /*p_connection*/, con
 	if (self->shutting_down.load()) {
 		return;
 	}
-	bool was_owned = false;
-	{
-		const std::scoped_lock guard(self->state_mutex);
-		was_owned = !self->portal_owner.is_empty();
-		self->portal_owner_seen = true;
-		self->portal_owner = String();
-		self->portal_generation++;
-		self->cached_versions.clear();
-		// Nobody is left to report the state; it is unknown until a portal is.
-		self->power_saver_known = false;
+	self->dispatch_portal_name_change(String());
+}
+
+void XdgPortalNative::dispatch_portal_name_change(const String &p_owner) {
+	// Closing a backend Request pumps this context, and the name can move
+	// again while that call waits. Keep the latest event and apply it once
+	// the one in progress has finished, so the two cannot nest.
+	if (handling_portal_name_change) {
+		XDGP_LOG("portal name changed again while the previous change was being applied\n");
+		portal_name_change_queued = true;
+		queued_portal_owner = p_owner;
+		return;
 	}
-	XDGP_LOG("portal name has no owner%s\n", was_owned ? " (it went away)" : "");
-	if (was_owned) {
-		self->fail_pending_requests("The portal service went away before answering.",
-				"The inhibition ended because the portal service went away.", false);
+	handling_portal_name_change = true;
+	apply_portal_name_change(p_owner);
+	while (portal_name_change_queued) {
+		portal_name_change_queued = false;
+		const String owner = queued_portal_owner;
+		apply_portal_name_change(owner);
+	}
+	handling_portal_name_change = false;
+}
+
+void XdgPortalNative::apply_portal_name_change(const String &p_owner) {
+	if (p_owner.is_empty()) {
+		bool was_owned = false;
+		{
+			const std::scoped_lock guard(state_mutex);
+			was_owned = !portal_owner.is_empty();
+			portal_owner_seen = true;
+			portal_owner = String();
+			portal_generation++;
+			cached_versions.clear();
+			// Nobody is left to report the state; it is unknown until a portal is.
+			power_saver_known = false;
+		}
+		XDGP_LOG("portal name has no owner%s\n", was_owned ? " (it went away)" : "");
+		if (was_owned) {
+			fail_pending_requests(
+					{
+							"The portal service went away before answering.",
+							"The inhibition ended because the portal service went away.",
+							"The portal service went away. The request handle is dead, and the session inhibitor could not be released.",
+					},
+					false);
+		}
+		return;
+	}
+
+	bool replaced = false;
+	{
+		const std::scoped_lock guard(state_mutex);
+		// The first report is the portal as found at startup; the constructor
+		// has already read its state. Any later owner is a new instance.
+		replaced = portal_owner_seen && portal_owner != p_owner;
+		portal_owner_seen = true;
+		portal_owner = p_owner;
+		if (replaced) {
+			portal_generation++;
+			cached_versions.clear();
+		}
+	}
+	XDGP_LOG("portal owned by %s%s\n", p_owner.utf8().get_data(), replaced ? " (new instance)" : "");
+	if (replaced) {
+		// Requests belong to the instance that died. Whatever it had not
+		// answered, it never will. An inhibition it had granted is released
+		// through the backend before the caller is told the handle is dead.
+		refresh_power_saver_async();
+		fail_pending_requests(
+				{
+						"The portal service was replaced before answering.",
+						"The inhibition ended because the portal service was replaced.",
+						"The portal service was replaced. The request handle is dead, and the session inhibitor could not be released.",
+				},
+				true);
 	}
 }
 
@@ -644,45 +685,231 @@ void XdgPortalNative::on_game_mode_daemon_vanished(GDBusConnection * /*p_connect
 	}
 }
 
-void XdgPortalNative::fail_pending_requests(const String &p_reason, const String &p_inhibit_reason,
-		bool p_available) {
+namespace {
+
+// A backend bus name: the well-known name itself, or one suffix of it.
+bool is_impl_desktop_name(const char *p_name) {
+	if (!g_str_has_prefix(p_name, IMPL_DESKTOP_BUS_NAME)) {
+		return false;
+	}
+	const char next = p_name[strlen(IMPL_DESKTOP_BUS_NAME)];
+	return next == '\0' || next == '.';
+}
+
+bool bus_name_less(const String &p_a, const String &p_b) {
+	const CharString a_utf8 = p_a.utf8();
+	const CharString b_utf8 = p_b.utf8();
+	return strcmp(a_utf8.get_data(), b_utf8.get_data()) < 0;
+}
+
+bool contains_path(const std::vector<String> &p_paths, const String &p_path) {
+	return std::any_of(p_paths.begin(), p_paths.end(),
+			[&p_path](const String &p_have) { return p_have == p_path; });
+}
+
+// Object paths only, each once. Anything else is not a request we exported.
+std::vector<String> unique_object_paths(const std::vector<String> &p_paths) {
+	std::vector<String> paths;
+	for (const String &path : p_paths) {
+		if (contains_path(paths, path)) {
+			continue;
+		}
+		if (g_variant_is_object_path(path.utf8().get_data())) {
+			paths.push_back(path);
+		}
+	}
+	return paths;
+}
+
+enum class ImplCloseResult : std::uint8_t {
+	CLOSED,
+	ABSENT,
+	BLOCKED,
+};
+
+// UnknownObject and its kin mean this backend is not holding the request.
+// Anything else means we could not ask, so the inhibitor may still be held.
+ImplCloseResult close_impl_request(GDBusConnection *p_connection, GCancellable *p_cancellable,
+		const char *p_bus_name, const String &p_path) {
+	const CharString path = p_path.utf8();
+	GError *error = nullptr;
+	GVariant *reply = g_dbus_connection_call_sync(p_connection, p_bus_name, path.get_data(),
+			IFACE_IMPL_REQUEST, "Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NO_AUTO_START,
+			IMPL_CLOSE_TIMEOUT_MS, p_cancellable, &error);
+	if (reply != nullptr) {
+		g_variant_unref(reply);
+		XDGP_LOG("closed backend request %s on %s\n", path.get_data(), p_bus_name);
+		return ImplCloseResult::CLOSED;
+	}
+	const bool absent = error != nullptr &&
+			(g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
+					g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT) ||
+					g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_INTERFACE) ||
+					g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER) ||
+					g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN));
+	const char *message = "?";
+	if (error != nullptr) {
+		message = error->message;
+	}
+	XDGP_LOG("backend Close %s %s: %s\n", p_bus_name, path.get_data(), message);
+	g_clear_error(&error);
+	if (absent) {
+		return ImplCloseResult::ABSENT;
+	}
+	return ImplCloseResult::BLOCKED;
+}
+
+struct BackendNames {
+	// False when ListNames itself failed. The names are then unknown, which
+	// is not the same as an empty result.
+	bool listed = false;
+	std::vector<String> names;
+};
+
+BackendNames list_impl_backend_names(GDBusConnection *p_connection, GCancellable *p_cancellable) {
+	BackendNames found;
+	GError *error = nullptr;
+	GVariant *reply = g_dbus_connection_call_sync(p_connection, "org.freedesktop.DBus",
+			"/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", nullptr, G_VARIANT_TYPE("(as)"),
+			G_DBUS_CALL_FLAGS_NO_AUTO_START, IMPL_CLOSE_TIMEOUT_MS, p_cancellable, &error);
+	if (reply == nullptr) {
+		const char *message = "?";
+		if (error != nullptr) {
+			message = error->message;
+		}
+		XDGP_LOG("could not list bus names: %s\n", message);
+		g_clear_error(&error);
+		return found;
+	}
+	found.listed = true;
+	GVariantIter *iter = nullptr;
+	g_variant_get(reply, "(as)", &iter);
+	const gchar *listed = nullptr;
+	while (iter != nullptr && g_variant_iter_next(iter, "&s", &listed)) {
+		if (is_impl_desktop_name(listed)) {
+			found.names.push_back(String::utf8(listed));
+		}
+	}
+	if (iter != nullptr) {
+		g_variant_iter_free(iter);
+	}
+	g_variant_unref(reply);
+	std::sort(found.names.begin(), found.names.end(), bus_name_less);
+	return found;
+}
+
+// True when some backend closed the path, or every backend said it had no
+// such request. False when a backend refused the call: it may still hold it.
+bool path_was_released(GDBusConnection *p_connection, GCancellable *p_cancellable,
+		const std::vector<String> &p_backends, const String &p_path) {
+	bool blocked = false;
+	for (const String &backend : p_backends) {
+		const CharString bus_name = backend.utf8();
+		const ImplCloseResult result =
+				close_impl_request(p_connection, p_cancellable, bus_name.get_data(), p_path);
+		if (result == ImplCloseResult::CLOSED) {
+			return true;
+		}
+		if (result == ImplCloseResult::BLOCKED) {
+			blocked = true;
+		}
+	}
+	return !blocked;
+}
+
+} // namespace
+
+std::vector<String> XdgPortalNative::release_orphaned_inhibitions(const std::vector<String> &p_paths) {
+	std::vector<String> paths = unique_object_paths(p_paths);
+	if (paths.empty() || connection == nullptr) {
+		return paths;
+	}
+	const BackendNames backends = list_impl_backend_names(connection, cancellable);
+	XDGP_LOG("%zu backend name(s) for %zu inhibition(s)\n", backends.names.size(), paths.size());
+	if (!backends.listed) {
+		// Unknown whether a backend is still holding these.
+		return paths;
+	}
+	// No separate backend is running. The frontend held the inhibitor, and
+	// that process is gone. Inside a Flatpak the backend name is filtered
+	// out, which is a different situation: the host backend may still hold it.
+	if (backends.names.empty()) {
+		if (g_getenv("FLATPAK_ID") != nullptr) {
+			return paths;
+		}
+		return {};
+	}
+	std::vector<String> unreleased;
+	for (const String &path : paths) {
+		if (!path_was_released(connection, cancellable, backends.names, path)) {
+			unreleased.push_back(path);
+		}
+	}
+	return unreleased;
+}
+
+void XdgPortalNative::report_lost_requests(const std::vector<std::pair<String, String>> &p_failed,
+		const String &p_reason) {
+	for (const auto &request : p_failed) {
+		XDGP_LOG("failing %s: %s\n", request.first.utf8().get_data(), p_reason.utf8().get_data());
+		emit_error(request.second, p_reason);
+		emit_request_completed(request.first, static_cast<int>(RESPONSE_OTHER), Dictionary());
+	}
+}
+
+void XdgPortalNative::report_lost_inhibitions(const std::vector<std::pair<String, String>> &p_dropped,
+		const std::vector<String> &p_unreleased, const String &p_ended, const String &p_unreleased_reason) {
+	for (const auto &inhibit : p_dropped) {
+		if (contains_path(p_unreleased, inhibit.second)) {
+			XDGP_LOG("inhibition %s could not be released: %s\n", inhibit.first.utf8().get_data(),
+					p_unreleased_reason.utf8().get_data());
+			emit_error("Inhibit.Inhibit", p_unreleased_reason);
+		} else {
+			XDGP_LOG("inhibition %s ended: %s\n", inhibit.first.utf8().get_data(), p_ended.utf8().get_data());
+			emit_error("Inhibit.Inhibit", p_ended);
+		}
+		emit_request_completed(inhibit.first, static_cast<int>(RESPONSE_OTHER), Dictionary());
+	}
+}
+
+void XdgPortalNative::fail_pending_requests(const PortalLossReasons &p_reasons, bool p_available) {
 	std::vector<std::pair<String, String>> failed;
-	std::vector<String> dropped_inhibitions;
+	// Public handle, then the backend object path.
+	std::vector<std::pair<String, String>> dropped_inhibitions;
+	std::vector<String> inhibit_paths;
 	{
 		const std::scoped_lock guard(state_mutex);
 		for (const auto &entry : requests) {
+			// Abandoned requests were already reported. Their backend object
+			// may still be holding an inhibitor the frontend Close never
+			// reached, so they are closed below and not reported again.
+			if (entry.second.is_inhibit) {
+				inhibit_paths.push_back(entry.second.path);
+			}
 			if (entry.second.abandoned) {
-				// Already reported OTHER; what it might have held died too.
 				continue;
 			}
 			if (!entry.second.answered) {
 				failed.emplace_back(entry.first, entry.second.context);
 			} else if (entry.second.is_inhibit) {
-				// The Request object died with the old instance, and the
-				// inhibition with it. Report that: a caller still holding the
-				// handle otherwise believes the session is inhibited.
-				dropped_inhibitions.push_back(entry.first);
+				dropped_inhibitions.emplace_back(entry.first, entry.second.path);
 			}
 		}
 		requests.clear();
 		request_paths.clear();
 		unclaimed_responses.clear();
 	}
+	// Before any signal: a handler that calls inhibit() again on OTHER must
+	// find the previous session inhibitor already released.
+	const std::vector<String> unreleased = release_orphaned_inhibitions(inhibit_paths);
 	// Announced before the failures, which are all queued behind it: a
 	// listener then knows these OTHERs come from the change, not from a
 	// portal that answered. Collected first, so a request the listener starts
 	// against the new instance is not among them.
 	emit_portal_presence(p_available);
-	for (const auto &request : failed) {
-		XDGP_LOG("failing %s: %s\n", request.first.utf8().get_data(), p_reason.utf8().get_data());
-		emit_error(request.second, p_reason);
-		emit_request_completed(request.first, static_cast<int>(RESPONSE_OTHER), Dictionary());
-	}
-	for (const String &handle : dropped_inhibitions) {
-		XDGP_LOG("inhibition %s ended: %s\n", handle.utf8().get_data(), p_inhibit_reason.utf8().get_data());
-		emit_error("Inhibit.Inhibit", p_inhibit_reason);
-		emit_request_completed(handle, static_cast<int>(RESPONSE_OTHER), Dictionary());
-	}
+	report_lost_requests(failed, p_reasons.pending);
+	report_lost_inhibitions(dropped_inhibitions, unreleased, p_reasons.inhibit_ended,
+			p_reasons.inhibit_unreleased);
 }
 
 void XdgPortalNative::emit_portal_presence(bool p_available) {

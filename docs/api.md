@@ -144,13 +144,21 @@ or the application exits.
 If that portal service exits or is replaced, the same handle completes again
 with `Response.OTHER` (and a `portal_error`). The handle is dead.
 `close_request()` is not needed and would fail: the request object went with
-the old portal, so `Request.Close` has nothing to reach. That does not drop
-the session inhibitor. The portal's backend holds it, and one that keeps
-running may keep it after the handle is dead and after the game exits. On
-GNOME it stays until `xdg-desktop-portal-gtk` restarts or the session ends
+the old portal, so `Request.Close` has nothing to reach. Before reporting
+that, the addon closes the backend Request at the same path
+(`org.freedesktop.impl.portal.Request.Close` on each running
+`org.freedesktop.impl.portal.desktop.*` name). That Close is what drops the
+session inhibitor. `xdg-desktop-portal-gtk` only releases its
+`org.gnome.SessionManager` cookie from that handler, and it does not notice
+the frontend exiting, so without this the screen stays inhibited after the
+game quits
 ([#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)).
-Calling `inhibit()` again there adds a second inhibition; it does not replace
-the first.
+Call `inhibit()` again when the game still wants the session inhibited. That
+takes a new inhibition in place of the one just released.
+
+Inside a Flatpak the backend bus name is not visible, so that Close cannot
+be sent. The `portal_error` then says the session inhibitor could not be
+released, and a further `inhibit()` adds another one beside it.
 
 The returned handle remains the identifier in `request_completed` and
 `close_request()` even if the portal returns a different internal object path.
@@ -342,8 +350,10 @@ later, the addon releases it: `OTHER` never leaves an inhibition behind. An
 `open_uri()` waits on the user and has no deadline. An inhibit that had
 already succeeded emits `request_completed` a second time, with
 `Response.OTHER`, when the portal exits or is replaced. The first emission
-granted the inhibition. The second says the handle is dead; the session
-inhibitor may outlive it.
+granted the inhibition. The second says the handle is dead. On the host the
+addon has already closed the backend Request, so the session inhibitor is
+released with it. Inside a Flatpak that Close cannot be sent, and the
+`portal_error` says the inhibitor may still be held.
 
 ### Event order after a portal restart
 

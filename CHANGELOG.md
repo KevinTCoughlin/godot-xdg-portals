@@ -60,11 +60,18 @@ Before 1.0 the public API may change in a minor release.
   a cancelled request. To tell the two apart, the native backend now emits
   `portal_presence_changed` before it completes the requests a restart
   ended, rather than after, and the backend contract documents that order.
-- When `xdg-desktop-portal` exits or is replaced after `inhibit()`
-  succeeded, the request handle is dead (`Response.OTHER`) and
-  `Request.Close` has nothing to reach. The session inhibitor may outlive
-  that handle. On GNOME it stays after the game exits, until
-  `xdg-desktop-portal-gtk` restarts or the session ends (#53).
+- **A portal restart no longer leaves a session inhibitor behind on the
+  host.** `xdg-desktop-portal-gtk` releases an inhibition only from the
+  backend Request's Close handler, and it does not watch the frontend's bus
+  name, so the inhibitor stayed after `xdg-desktop-portal` restarted and
+  after the game quit (#53). When the portal name is lost or replaced, the
+  addon now closes `org.freedesktop.impl.portal.Request` at each inhibit
+  path on every running `org.freedesktop.impl.portal.desktop.*` backend,
+  which is the call that releases the cookie. The handle still completes
+  with `Response.OTHER`. Calling `inhibit()` again takes one new inhibition
+  in place of the one just released. Inside a Flatpak the backend name is
+  not reachable; the `portal_error` then says the inhibitor could not be
+  released.
 - `docs/cross-platform.md` said a Windows, mobile or web export needs no
   configuration and logs no missing-library error. With Godot 4.7.2 the export
   warns and the game logs three startup errors before falling back to the null

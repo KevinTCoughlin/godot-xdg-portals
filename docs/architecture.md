@@ -230,12 +230,21 @@ presence change, and the facade updates its capabilities and emits
 `capabilities_changed` inside its handler for it, so game code always sees
 `capabilities_changed` before those `OTHER`s. That order is part of the
 public API: a handler that retries on `OTHER` reaches the new instance. The handle is dead: the request object went with that
-instance, and `Request.Close` has nothing to reach. That says nothing about
-the session inhibitor. The portal's backend holds it, and one that outlives
-the restart may keep it after the handle is dead and after the game exits.
-On GNOME, `xdg-desktop-portal-gtk` keeps it until that process restarts or
-the session ends (see
-[#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)). The cached interface versions are dropped,
+instance, and `Request.Close` has nothing to reach. The session inhibitor is
+a different object. The backend exports `org.freedesktop.impl.portal.Request`
+at the same path, and its Close handler is what calls `Uninhibit`.
+`xdg-desktop-portal-gtk` does not watch the frontend's bus name, so that
+object stays exported after the frontend exits and the session inhibitor
+stays with it
+([#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53)).
+Before the `OTHER`s are queued, the worker lists names under
+`org.freedesktop.impl.portal.desktop` and closes each tracked inhibit path on
+each of them. A Close that lands releases the cookie; `UnknownObject` means
+that backend was not holding it. The signals are queued only after those
+calls return, so a handler that calls `inhibit()` again is not stacking a
+second inhibitor on the one just released. Inside a Flatpak those names are
+filtered out. The Close cannot be sent, and the `portal_error` for the
+inhibition says it could not be released. The cached interface versions are dropped,
 and the power-saver state is marked unknown and re-read from the new owner.
 A `PropertiesChanged` that invalidates `power-saver-enabled` without carrying
 the new value is re-read the same way: the specification allows either

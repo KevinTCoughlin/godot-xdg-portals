@@ -96,6 +96,8 @@ func _initialize() -> void:
 			await _check_slow_reply()
 		"never-answer":
 			await _check_never_answer()
+		"orphan-inhibit":
+			await _check_orphan_inhibit()
 		_:
 			_fail("unknown smoke mode '%s'" % _mode)
 	_finish()
@@ -684,6 +686,76 @@ func _check_never_answer() -> void:
 	_expect(_portal.close_request(uri), "the interactive request is still open to close")
 	_portal.request_completed.disconnect(record)
 	_portal.notification_action_invoked.disconnect(record_close)
+	_portal.portal_error.disconnect(record_error)
+
+
+## The backend keeps a granted inhibition when the frontend name is dropped and
+## taken again. Closing the backend Request releases it, so a later inhibit
+## is the only one held.
+func _check_orphan_inhibit() -> void:
+	var handle: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "Held across restart")
+	_expect(handle != "", "inhibit should return a handle")
+	var granted: Array = await _portal.request_completed
+	_expect(granted[0] == handle, "the inhibition is acknowledged on the caller's handle")
+	_expect(granted[1] == _portal.Response.SUCCESS, "and the first instance grants it")
+	_expect(await _held_inhibitions() == 1, "the backend holds that inhibition")
+
+	var events: Array = []
+	var record_caps := func() -> void: events.append("capabilities_changed")
+	_portal.capabilities_changed.connect(record_caps)
+	var inhibit_errors: PackedStringArray = []
+	var record_error := func(context: String, message: String) -> void:
+		if context == "Inhibit.Inhibit":
+			inhibit_errors.append(message)
+	_portal.portal_error.connect(record_error)
+
+	var uri_handle: String = _portal.open_uri("https://godotengine.org")
+	_expect(uri_handle != "", "open_uri should return a handle")
+	var lost: Dictionary = {}
+	for _completion in 2:
+		var result: Array = await _portal.request_completed
+		lost[result[0]] = result[1]
+	_expect(
+		events.size() >= 1 and events[0] == "capabilities_changed",
+		"capabilities_changed comes before the requests the loss ended, got %s" % [events]
+	)
+	_expect(
+		int(lost.get(uri_handle, -1)) == _portal.Response.OTHER,
+		"the pending request completes as OTHER, got %s" % [lost]
+	)
+	_expect(
+		int(lost.get(handle, -1)) == _portal.Response.OTHER,
+		"the held inhibition is reported ended, got %s" % [lost]
+	)
+	_expect(inhibit_errors.size() == 1, "one inhibit error, got %s" % [inhibit_errors])
+	_expect(
+		inhibit_errors[0].contains("inhibition ended"),
+		"the backend release succeeded, got %s" % inhibit_errors[0]
+	)
+
+	var restored := false
+	for _attempt in range(4):
+		if _portal.has_capability(_portal.Capability.INHIBIT):
+			restored = true
+			break
+		await _portal.capabilities_changed
+	_expect(restored, "the portal name came back")
+	var held_after: int = await _held_inhibitions()
+	_expect(held_after == 0, "the backend inhibitor was released, got %d" % held_after)
+
+	# The game still wants the session inhibited, so it asks again.
+	var again: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "After restart")
+	_expect(again != "", "inhibit works once the portal is back")
+	var again_result: Array = await _portal.request_completed
+	_expect(again_result[0] == again, "its completion uses the caller's handle")
+	_expect(again_result[1] == _portal.Response.SUCCESS, "and the new instance grants it")
+	var held_retry: int = await _held_inhibitions()
+	_expect(held_retry == 1, "the retry holds one inhibition, got %d" % held_retry)
+	_expect(_portal.close_request(again), "Close reaches the portal")
+	var held_closed: int = await _held_inhibitions()
+	_expect(held_closed == 0, "close_request releases it, got %d" % held_closed)
+
+	_portal.capabilities_changed.disconnect(record_caps)
 	_portal.portal_error.disconnect(record_error)
 
 
