@@ -14,8 +14,8 @@
 
 #include <atomic>
 #include <cstdint>
-#include <list>
 #include <functional>
+#include <list>
 #include <map>
 #include <mutex>
 #include <thread>
