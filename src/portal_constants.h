@@ -17,6 +17,19 @@ inline constexpr const char *PORTAL_OBJECT_PATH = "/org/freedesktop/portal/deskt
 // reports it, which is the same as a daemon that never restarts.
 inline constexpr const char *GAME_MODE_DAEMON_BUS_NAME = "com.feralinteractive.GameMode";
 
+// Portal backends export their Request objects on a name under this prefix
+// (org.freedesktop.impl.portal.desktop.gtk and the rest). Close on that
+// object is what releases a session inhibitor. The public portal name is
+// org.freedesktop.portal.Desktop, which is not under this prefix.
+inline constexpr const char *IMPL_DESKTOP_BUS_NAME = "org.freedesktop.impl.portal.desktop";
+inline constexpr const char *IFACE_IMPL_REQUEST = "org.freedesktop.impl.portal.Request";
+
+// How long to wait for a backend Request.Close while the portal name is
+// changing. The call runs on the worker, ahead of the signals that tell the
+// game the name moved, so a missing backend must not stall that for the
+// full synchronous timeout. A live backend returns immediately.
+inline constexpr int IMPL_CLOSE_TIMEOUT_MS = 250;
+
 inline constexpr const char *IFACE_PROPERTIES = "org.freedesktop.DBus.Properties";
 inline constexpr const char *IFACE_REQUEST = "org.freedesktop.portal.Request";
 inline constexpr const char *IFACE_SESSION = "org.freedesktop.portal.Session";

@@ -29,6 +29,14 @@
 //                            starting up.
 //   --exit-after-open-uri    Answer OpenURI, then exit without ever sending its
 //                            Response, like a portal that crashed mid-request.
+//   --orphan-backend         Also own a portal-backend bus name, and export
+//                            org.freedesktop.impl.portal.Request at each
+//                            granted Inhibit path. OpenURI drops the frontend
+//                            name and takes it again; the backend name and
+//                            its Request objects stay, the way
+//                            xdg-desktop-portal-gtk keeps a session inhibitor
+//                            after the frontend exits. A second backend name
+//                            owns nothing, so a Close there is UnknownObject.
 //   --stale-power-get        Emit power-saver enabled, then answer every Get
 //                            with false and do not toggle. The reply is older
 //                            than the signal.
@@ -160,6 +168,9 @@ static const gchar *INTROSPECTION_XML =
 		"      <arg type='a{sv}' name='results'/>"
 		"    </signal>"
 		"  </interface>"
+		"  <interface name='org.freedesktop.impl.portal.Request'>"
+		"    <method name='Close'/>"
+		"  </interface>"
 		"</node>";
 
 static GDBusNodeInfo *introspection = NULL;
@@ -175,6 +186,15 @@ static guint response_delay_ms = 50;
 static gboolean gamemode_other_active = FALSE;
 static guint first_get_delay_ms = 0;
 static gboolean exit_after_open_uri = FALSE;
+// --orphan-backend: the frontend name can be dropped and taken again while
+// the backend Request objects, on this same connection, stay exported.
+static gboolean orphan_backend = FALSE;
+static gboolean ignore_portal_name_loss = FALSE;
+static guint impl_owner_id = 0;
+static guint decoy_owner_id = 0;
+static GDBusConnection *decoy_connection = NULL;
+#define IMPL_BUS_NAME "org.freedesktop.impl.portal.desktop.fixture"
+#define DECOY_BUS_NAME "org.freedesktop.impl.portal.desktop.decoy"
 static gboolean gamemode_daemon_restart = FALSE;
 static gboolean gamemode_daemon_restarted = FALSE;
 static guint gamemode_daemon_owner_id = 0;
@@ -204,6 +224,8 @@ static gboolean never_respond = FALSE;
 // Request objects by path (registration id), the paths a client closed, and
 // the Inhibit requests granted and not closed since.
 static GHashTable *request_objects = NULL;
+// Backend Request registrations (org.freedesktop.impl.portal.Request), by path.
+static GHashTable *impl_request_objects = NULL;
 static GHashTable *closed_requests = NULL;
 static GHashTable *held_inhibitions = NULL;
 // --never-respond "grant-after-close" requests, answered only once closed.
@@ -555,6 +577,28 @@ static gboolean export_request(GDBusConnection *connection, const gchar *path, G
 	return TRUE;
 }
 
+// The backend's Request, at the same path the frontend uses. Closing it is
+// what drops the session inhibitor. It lives on this connection, so it
+// survives the frontend name being released.
+static gboolean export_impl_request(GDBusConnection *connection, const gchar *path, GError **error) {
+	const guint id = g_dbus_connection_register_object(connection, path,
+			g_dbus_node_info_lookup_interface(introspection, "org.freedesktop.impl.portal.Request"),
+			&VTABLE, NULL, NULL, error);
+	if (id == 0) {
+		return FALSE;
+	}
+	g_hash_table_insert(impl_request_objects, g_strdup(path), GUINT_TO_POINTER(id));
+	return TRUE;
+}
+
+static void unregister_impl_request(GDBusConnection *connection, const gchar *path) {
+	gpointer id = NULL;
+	if (g_hash_table_lookup_extended(impl_request_objects, path, NULL, &id)) {
+		g_dbus_connection_unregister_object(connection, GPOINTER_TO_UINT(id));
+		g_hash_table_remove(impl_request_objects, path);
+	}
+}
+
 // The session path a client predicts from its session_handle_token, built the
 // same way as a request path.
 static gchar *session_path_for(const gchar *sender, GVariant *options) {
@@ -611,6 +655,52 @@ static gboolean quit_loop(gpointer data) {
 	printf("fake-portal: exiting with a request still pending\n");
 	fflush(stdout);
 	g_main_loop_quit(loop);
+	return G_SOURCE_REMOVE;
+}
+
+static void on_name_acquired(GDBusConnection *connection, const gchar *name, gpointer user_data);
+static void on_name_lost(GDBusConnection *connection, const gchar *name, gpointer user_data);
+
+static void on_backend_name_acquired(GDBusConnection *connection, const gchar *name, gpointer user_data) {
+	(void)connection;
+	(void)user_data;
+	printf("fake-portal: backend owns %s\n", name);
+	fflush(stdout);
+}
+
+static void on_backend_name_lost(GDBusConnection *connection, const gchar *name, gpointer user_data) {
+	(void)connection;
+	(void)user_data;
+	g_printerr("fake-portal: backend lost %s\n", name);
+}
+
+// Takes the frontend name again after an intentional drop. The backend name
+// was never released, so its Request objects are still on `bus`.
+static gboolean reacquire_portal_name(gpointer data) {
+	(void)data;
+	ignore_portal_name_loss = FALSE;
+	printf("fake-portal: taking the portal name again\n");
+	fflush(stdout);
+	owner_id = g_bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop",
+			G_BUS_NAME_OWNER_FLAGS_NONE, on_name_acquired, on_name_lost, NULL, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+// Drops the frontend name and, a moment later, takes it again. Backend
+// inhibitors are not touched: that is the client's job, via impl Request.Close.
+static gboolean drop_portal_name(gpointer data) {
+	(void)data;
+	if (owner_id == 0) {
+		return G_SOURCE_REMOVE;
+	}
+	printf("fake-portal: dropping the portal name; %u backend inhibition(s) still held\n",
+			g_hash_table_size(held_inhibitions));
+	fflush(stdout);
+	ignore_portal_name_loss = TRUE;
+	const guint id = owner_id;
+	owner_id = 0;
+	g_bus_unown_name(id);
+	g_timeout_add(100, reacquire_portal_name, NULL);
 	return G_SOURCE_REMOVE;
 }
 
@@ -792,6 +882,14 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			return;
 		}
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+		if (orphan_backend && !other) {
+			GError *impl_error = NULL;
+			if (!export_impl_request(connection, handle, &impl_error)) {
+				g_printerr("fake-portal: could not export backend request %s: %s\n", handle,
+						impl_error->message);
+				g_clear_error(&impl_error);
+			}
+		}
 		if (grant_after_close) {
 			// Its Response is sent from the Close handler.
 			g_hash_table_add(grant_after_close_requests, handle);
@@ -910,6 +1008,7 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		gpointer id = NULL;
 		g_hash_table_add(closed_requests, g_strdup(path));
 		g_hash_table_remove(held_inhibitions, path);
+		unregister_impl_request(connection, path);
 		g_dbus_method_invocation_return_value(invocation, NULL);
 		if (reports_closes()) {
 			report_request_closed(sender, path);
@@ -931,12 +1030,31 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		return;
 	}
 
+	if (g_strcmp0(interface_name, "org.freedesktop.impl.portal.Request") == 0 &&
+			g_strcmp0(method_name, "Close") == 0) {
+		// The frontend is gone. This is the call that releases the inhibitor.
+		printf("fake-portal: impl Request.Close on %s\n", object_path);
+		fflush(stdout);
+		g_hash_table_add(closed_requests, g_strdup(object_path));
+		g_hash_table_remove(held_inhibitions, object_path);
+		unregister_impl_request(connection, object_path);
+		g_dbus_method_invocation_return_value(invocation, NULL);
+		return;
+	}
+
 	if (g_strcmp0(interface_name, "org.freedesktop.portal.OpenURI") == 0) {
 		if (g_strcmp0(method_name, "OpenURI") == 0) {
 			GVariant *options = g_variant_get_child_value(parameters, 2);
 			gchar *handle = request_path_for(sender, options);
 			g_variant_unref(options);
 			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+			if (orphan_backend) {
+				// The request stays unanswered. Dropping the frontend name is
+				// the restart: the backend objects stay exported.
+				g_free(handle);
+				g_timeout_add(100, drop_portal_name, NULL);
+				return;
+			}
 			if (exit_after_open_uri) {
 				// Leave the request pending forever: the reply goes out, the
 				// Response never does. The delay lets the reply be flushed.
@@ -1085,7 +1203,8 @@ static void on_bus_acquired(GDBusConnection *connection, const gchar *name, gpoi
 
 	for (guint i = 0; introspection->interfaces[i] != NULL; i++) {
 		if (g_strcmp0(introspection->interfaces[i]->name, "org.freedesktop.portal.Request") == 0 ||
-				g_strcmp0(introspection->interfaces[i]->name, "org.freedesktop.portal.Session") == 0) {
+				g_strcmp0(introspection->interfaces[i]->name, "org.freedesktop.portal.Session") == 0 ||
+				g_strcmp0(introspection->interfaces[i]->name, "org.freedesktop.impl.portal.Request") == 0) {
 			continue;
 		}
 		GError *error = NULL;
@@ -1106,6 +1225,27 @@ static void on_bus_acquired(GDBusConnection *connection, const gchar *name, gpoi
 	if (gamemode_daemon_restart) {
 		own_gamemode_daemon_name();
 	}
+	if (orphan_backend) {
+		// The name-owning connection is closed when that name is released.
+		// Keep a ref so the backend objects survive the drop, and own the
+		// backend names on it. The decoy is a second connection with the
+		// same well-known-name shape and no objects, so Close there fails.
+		g_object_ref(bus);
+		GError *error = NULL;
+		decoy_connection = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+		if (decoy_connection == NULL) {
+			g_printerr("fake-portal: decoy connection: %s\n", error->message);
+			g_clear_error(&error);
+		}
+		impl_owner_id = g_bus_own_name_on_connection(bus, IMPL_BUS_NAME,
+				G_BUS_NAME_OWNER_FLAGS_NONE, on_backend_name_acquired, on_backend_name_lost,
+				NULL, NULL);
+		if (decoy_connection != NULL) {
+			decoy_owner_id = g_bus_own_name_on_connection(decoy_connection, DECOY_BUS_NAME,
+					G_BUS_NAME_OWNER_FLAGS_NONE, on_backend_name_acquired, on_backend_name_lost,
+					NULL, NULL);
+		}
+	}
 }
 
 static void on_name_acquired(GDBusConnection *connection, const gchar *name, gpointer user_data) {
@@ -1119,6 +1259,11 @@ static void on_name_acquired(GDBusConnection *connection, const gchar *name, gpo
 static void on_name_lost(GDBusConnection *connection, const gchar *name, gpointer user_data) {
 	(void)connection;
 	(void)user_data;
+	if (ignore_portal_name_loss) {
+		printf("fake-portal: portal name dropped\n");
+		fflush(stdout);
+		return;
+	}
 	g_printerr("fake-portal: lost %s\n", name);
 	g_main_loop_quit(loop);
 }
@@ -1178,6 +1323,8 @@ int main(int argc, char **argv) {
 			gamemode_other_active = TRUE;
 		} else if (g_strcmp0(option, "--exit-after-open-uri") == 0) {
 			exit_after_open_uri = TRUE;
+		} else if (g_strcmp0(option, "--orphan-backend") == 0) {
+			orphan_backend = TRUE;
 		} else if (g_strcmp0(option, "--gamemode-daemon-restart") == 0) {
 			gamemode_daemon_restart = TRUE;
 		} else if (g_strcmp0(option, "--stale-power-get") == 0) {
@@ -1200,6 +1347,7 @@ int main(int argc, char **argv) {
 
 	registered_pids = g_hash_table_new(g_direct_hash, g_direct_equal);
 	request_objects = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	impl_request_objects = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	closed_requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	held_inhibitions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	grant_after_close_requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -1213,7 +1361,22 @@ int main(int argc, char **argv) {
 	if (gamemode_daemon_owner_id != 0) {
 		g_bus_unown_name(gamemode_daemon_owner_id);
 	}
-	g_bus_unown_name(owner_id);
+	if (impl_owner_id != 0) {
+		g_bus_unown_name(impl_owner_id);
+	}
+	if (decoy_owner_id != 0) {
+		g_bus_unown_name(decoy_owner_id);
+	}
+	if (owner_id != 0) {
+		g_bus_unown_name(owner_id);
+	}
+	if (decoy_connection != NULL) {
+		g_object_unref(decoy_connection);
+	}
+	if (orphan_backend && bus != NULL) {
+		g_object_unref(bus);
+		bus = NULL;
+	}
 	g_main_loop_unref(loop);
 	g_dbus_node_info_unref(introspection);
 	g_hash_table_unref(registered_pids);

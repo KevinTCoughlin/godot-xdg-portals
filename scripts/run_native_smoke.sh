@@ -43,6 +43,11 @@
 #                OpenURI must keep waiting. An Inhibit granted after the
 #                client gave up must be released, and a Response after an
 #                accepted Close ignored.
+#   orphan-inhibit
+#                The fixture also owns a portal-backend name. A granted
+#                Inhibit stays held there when the frontend name is dropped
+#                and taken again. The client must close that backend request,
+#                so nothing is left held, and a new inhibit does not stack.
 #   wedged-bus   The extension is pointed at a socket that accepts connections
 #                and never answers; connecting must give up in bounded time.
 #                Godot itself keeps the real session bus: it talks D-Bus too,
@@ -63,7 +68,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-ALL_MODES=(default immediate slow-start restart gamemode-restart stale-read slow-reply never-answer wedged-bus)
+ALL_MODES=(default immediate slow-start restart gamemode-restart stale-read slow-reply never-answer orphan-inhibit wedged-bus)
 MODES=()
 SANITIZE=0
 while [[ $# -gt 0 ]]; do
@@ -77,7 +82,7 @@ while [[ $# -gt 0 ]]; do
 			MODES+=("$2")
 			shift 2
 			;;
-		-h|--help) sed -n '6,55p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
+		-h|--help) sed -n '6,63p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
 		*) echo "Unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -205,6 +210,7 @@ run_session_pass() {
 		immediate) options=(--response-delay 0 --gamemode-other-active) ;;
 		slow-start) options=(--first-get-delay 2500) ;;
 		restart) options=(--exit-after-open-uri) ;;
+		orphan-inhibit) options=(--orphan-backend) ;;
 		gamemode-restart) options=(--gamemode-daemon-restart) ;;
 		stale-read) options=(--stale-power-get) ;;
 		slow-reply) options=(--slow-inhibit-reply 2600) ;;
