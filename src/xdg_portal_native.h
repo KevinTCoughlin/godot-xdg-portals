@@ -14,7 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
+#include <list>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -202,7 +202,10 @@ private:
 	std::map<godot::String, Request> requests;
 	// Object path -> public handle, for routing Response signals.
 	std::map<godot::String, godot::String> request_paths;
-	std::deque<UnclaimedResponse> unclaimed_responses;
+	// A list, not a deque: erasing from the middle of a deque move-assigns the
+	// later elements, and godot-cpp 4.4's Dictionary move-assignment leaks
+	// the Dictionary it overwrites.
+	std::list<UnclaimedResponse> unclaimed_responses;
 	int calls_in_flight = 0;
 	guint handle_counter = 0;
 
