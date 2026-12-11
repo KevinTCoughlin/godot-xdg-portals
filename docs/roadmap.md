@@ -19,7 +19,11 @@ gdlint, and runs the native smoke test against a fake portal in seven modes,
 also under ASan + UBSan.
 
 ## 0.5.0 — candidates
-- **Godot 4.8, once it is stable.** 4.7.2 stays the production pin until then. The beta is an opt-in CI workflow, not a supported target. See issue #22.
+- **Godot 4.8 stable is in the required CI lane.** The mock suite, native
+  smoke test and sanitizer smoke run on 4.4.1, 4.7.2 and 4.8. 4.7.2 stays
+  the production engine. The opt-in preview workflow is retired. Raising
+  that pin, and how 4.8's default GameMode interacts with
+  `request_game_mode()`, stay open. See issue #22.
 - **C# support for the .NET flavour of the engine.** See below; the native
   layer already works there, so this is a binding and packaging question
   rather than a portal one.

@@ -17,7 +17,8 @@ selected, and every call returns an honest "unavailable". Linux and macOS
 presets need nothing.
 
 On every other platform, Godot still packs the `.gdextension` file and lists it
-among the extensions to load. That costs two things (measured with Godot 4.7.2):
+among the extensions to load. That costs two things (measured with Godot
+4.7.2, the production engine; 4.4.1, 4.7.2 and 4.8 are tested in CI):
 
 - The export finishes "with warnings": *No "x86_64" library found for
   GDExtension: "res://addons/xdg_portals/xdg_portals.gdextension"*.
