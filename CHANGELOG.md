@@ -10,6 +10,12 @@ Before 1.0 the public API may change in a minor release.
 
 ### Changed
 
+- Godot 4.8-stable is tested in CI. The mock suite, the native smoke test and
+  the sanitizer smoke run on 4.4.1, 4.7.2 and 4.8. 4.7.2 stays the production
+  engine and 4.4.1 stays the compatibility floor. The opt-in workflow
+  "Godot 4.8 preview" (4.8-rc3) is retired; no newer preview build is published.
+  `scripts/install_godot.sh` checks each download against that release's
+  `SHA512-SUMS.txt`. A bare `4.8` is the tag `4.8-stable`.
 - **`request_completed(OTHER)` after a portal restart now follows
   `capabilities_changed`, and that order is guaranteed.** When
   `xdg-desktop-portal` exits or is replaced, the facade updates its

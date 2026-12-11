@@ -118,15 +118,15 @@ jobs:
   # 4.7.2 is the production engine. 4.4.1 stays required because it is the
   # compatibility floor: godot-cpp is pinned to godot-4.4.1-stable and
   # compatibility_minimum is 4.4, so a library that stops loading there is a
-  # regression. Godot 4.8 is not in this matrix. The opt-in, non-blocking
-  # trial is .github/workflows/godot-preview.yml.
+  # regression. 4.8-stable is required on the same jobs. No preview workflow:
+  # nothing newer than 4.8-stable is published.
   tests:
     name: Godot test suite (${{ matrix.godot_version }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        godot_version: [4.4.1, 4.7.2]
+        godot_version: [4.4.1, 4.7.2, 4.8]
     env:
       GODOT_VERSION: ${{ matrix.godot_version }}
     steps:
@@ -152,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        godot_version: [4.4.1, 4.7.2]
+        godot_version: [4.4.1, 4.7.2, 4.8]
         arch: [x86_64, arm64]
     env:
       GODOT_VERSION: ${{ matrix.godot_version }}
@@ -196,7 +196,7 @@ jobs:
     name: Native smoke test under ASan + UBSan
     runs-on: ubuntu-24.04
     env:
-      GODOT_VERSIONS: 4.4.1 4.7.2
+      GODOT_VERSIONS: 4.4.1 4.7.2 4.8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,8 +208,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             build-essential cmake pkg-config libglib2.0-dev dbus
 
-      # 4.8 is not installed here. A preview failure must not share a step
-      # with the stable engines. The opt-in workflow covers 4.8-rc3.
+      # 4.4.1, 4.7.2 and 4.8-stable. 4.7.2 is the production engine.
       - name: Install Godot
         run: |
           set -euo pipefail
