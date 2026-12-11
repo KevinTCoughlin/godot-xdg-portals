@@ -22,5 +22,5 @@ keywords:
   - linux
   - dbus
 license: MIT
-version: 0.4.0
-date-released: "2026-11-29"
+version: 0.5.0
+date-released: "2026-12-11"

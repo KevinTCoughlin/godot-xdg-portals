@@ -198,9 +198,9 @@ Testing comes in three tiers:
   `DesktopServicesMockBackend`, so it needs no session bus, no display and no
   portal service, and behaves identically on a laptop and in CI.
 - **Native smoke test** (`./scripts/run_native_smoke.sh`). It runs the real
-  GIO code against a scripted fake portal on a private session bus, in seven
-  modes: portal restarts, a stalled start, a wedged bus, and responses that
-  overtake their replies. CI runs it on x86-64 and arm64, and again under
+  GIO code against a scripted fake portal on a private session bus, in ten
+  modes: portal and gamemoded restarts, a stalled start, a wedged bus,
+  responses that overtake their replies, and requests answered late or never. CI runs it on x86-64 and arm64, and again under
   AddressSanitizer and UBSan.
 - **Desktop checklist**, which can't run in CI. It needs a graphical session
   with a real `xdg-desktop-portal`, and some calls show a dialog a person has

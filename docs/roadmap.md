@@ -4,7 +4,7 @@ The goal is a small, boring, dependable addon. Growth is measured against one
 question: does this belong behind a *typed, mockable* Godot API, or is it
 better served by the raw portal?
 
-## 0.4.0 — current
+## 0.5.0 — current
 
 Five portal interfaces (GameMode, Inhibit, PowerProfileMonitor, OpenURI,
 Notification, with default actions and buttons) behind the `DesktopServices`
@@ -13,17 +13,15 @@ power-saver state, and a mock backend for tests. Inhibit also monitors the
 session: screen lock, and a query-end acknowledged after the game has had a
 chance to take a logout inhibition. The two desktop checklist rows for that are
 still to run on GNOME and KDE. The native backend follows the portal and
-gamemoded across restarts. Prebuilt Linux x86-64 and arm64 archives are on the
-releases page. CI enforces clang-format, clang-tidy, warnings-as-errors and
-gdlint, and runs the native smoke test against a fake portal in seven modes,
-also under ASan + UBSan.
+gamemoded across restarts, completes each request once, and gives up on a
+non-interactive request the portal never answers after 10 seconds. Godot
+4.8-stable is the production engine; 4.4.1 stays the compatibility floor.
+Prebuilt Linux x86-64 and arm64 archives are on the releases page. CI enforces
+clang-format, clang-tidy, warnings-as-errors and gdlint, and runs the native
+smoke test against a fake portal in ten modes, also under ASan + UBSan, on
+Godot 4.4.1, 4.7.2 and 4.8.
 
-## 0.5.0 — candidates
-- **Godot 4.8-stable is the production engine.** The mock suite, native
-  smoke test and sanitizer smoke run on 4.4.1, 4.7.2 and 4.8. 4.4.1 stays
-  the compatibility floor. 4.8-stable has no engine GameMode integration
-  (reverted upstream before release), so `request_game_mode()` is
-  unaffected. See issue #22.
+## 0.6.0 — candidates
 - **C# support for the .NET flavour of the engine.** See below; the native
   layer already works there, so this is a binding and packaging question
   rather than a portal one.

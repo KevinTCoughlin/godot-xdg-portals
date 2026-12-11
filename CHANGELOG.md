@@ -8,6 +8,8 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-11
+
 ### Changed
 
 - **Godot 4.8-stable is the production engine**, in place of 4.7.2. The mock
@@ -429,7 +431,8 @@ is the first published release.
   `--talk-name=org.freedesktop.portal.Desktop`; no wildcard `--talk-name` and no
   system bus access.
 
-[Unreleased]: https://github.com/KevinTCoughlin/godot-xdg-portals/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/KevinTCoughlin/godot-xdg-portals/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.5.0
 [0.4.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.4.0
 [0.3.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.3.0
 [0.2.1]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.2.1
