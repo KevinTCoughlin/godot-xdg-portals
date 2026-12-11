@@ -113,10 +113,10 @@ note, and a false one is worse than none.
 
 ## Godot versions in CI
 
-4.7.2 is the production engine. 4.4.1 stays in the required lane because the
-native library is built against that godot-cpp tag and must still load there.
-4.8-stable is required on the same jobs: the mock suite, the native smoke test
-and the sanitizer smoke. The opt-in preview workflow is retired. No preview
+4.8-stable is the production engine. 4.4.1 stays in the required lane because
+the native library is built against that godot-cpp tag and must still load
+there. 4.7.2, the previous production engine, is required on the same jobs: the
+mock suite, the native smoke test and the sanitizer smoke. The opt-in preview workflow is retired. No preview
 newer than 4.8-stable is published; when one is, that is where it belongs.
 
 ## House rules
