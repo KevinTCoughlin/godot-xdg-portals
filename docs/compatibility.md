@@ -6,8 +6,8 @@
 | --- | --- |
 | 4.4.x | Supported. 4.4.1 is the compatibility floor and a required CI version. The native library is built with godot-cpp `godot-4.4.1-stable`. |
 | 4.5–4.6 | Expected to work. `compatibility_minimum` is `4.4`. These versions are not in CI. |
-| 4.7.2 | Production pin. Required CI lane: mock suite, native smoke test, and the sanitizer smoke. |
-| 4.8 | Required CI lane, same three jobs as 4.7.2. 4.7.2 stays the production engine. |
+| 4.7.2 | Supported. Required CI lane: mock suite, native smoke test, and the sanitizer smoke. The production engine until 0.5.0. |
+| 4.8 | Production pin (4.8-stable). Required CI lane, same three jobs as 4.7.2. |
 | 4.3 and older | Unsupported. The GDExtension ABI level declared here is 4.4. |
 
 godot-cpp is pinned to `godot-4.4.1-stable`, preserving the 4.4 minimum
@@ -15,7 +15,15 @@ godot-cpp is pinned to `godot-4.4.1-stable`, preserving the 4.4 minimum
 `compatibility_maximum`). The bundled `extension_api.json` is the 4.4.1 API.
 CI loads that same native library in Godot 4.4.1, 4.7.2 and 4.8. It does
 not rebuild against the 4.8 `extension_api.json`: a library built for a newer
-API would not load in 4.4 or 4.7.
+API would not load in 4.4 or 4.7. godot-cpp has no 4.8 tag yet
+(`10.0.0-stable` covers the API up to 4.7), and nothing here needs a 4.8 API.
+
+Godot 4.8 does not register the game with GameMode by itself. The engine's
+Feral GameMode integration was merged during 4.8 development and reverted
+before the stable release (godotengine/godot#125588), so 4.8-stable has no
+`application/run/use_game_mode` setting on Linux. `request_game_mode()` and
+`release_game_mode()` remain the only GameMode registration a game makes
+through this addon.
 
 This repository does not compile the Godot engine, and it does not build
 godot-cpp with SCons. `scripts/build.sh` fetches the pinned tag and builds it

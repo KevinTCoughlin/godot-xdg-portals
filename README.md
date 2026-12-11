@@ -31,7 +31,7 @@ exposes no way to make an arbitrary D-Bus call.
 
 ## Requirements
 
-- Godot 4.4 or newer. 4.7.2 is the production pin and 4.4.1 is the compatibility floor. 4.4.1, 4.7.2 and 4.8 are required in CI.
+- Godot 4.4 or newer. 4.8-stable is the production pin and 4.4.1 is the compatibility floor. 4.4.1, 4.7.2 and 4.8 are required in CI.
 - Linux with a running `xdg-desktop-portal` service, for the native backend
 - GLib/GIO 2.66+ at runtime (already present on any modern desktop and in the
   Flatpak runtimes)
