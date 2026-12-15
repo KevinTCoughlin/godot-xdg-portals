@@ -39,6 +39,11 @@ polkit refuses them on the first registration too. And after a `SIGKILL`, the
 new daemon takes the already-changed governor and split-lock values as the
 originals, so releasing does not put them back; after a clean restart it does.
 
+Row 15 was run on `ad42893`, before 0.5.0 (#72) made the addon close the
+backend Request when the portal restarts. The leaked inhibitor recorded above
+is the bug that change works around. The row needs a fresh run to confirm
+that `GetInhibitors` is empty after the restart.
+
 ## 2026-11-28 — the same machine, inside a Flatpak (row 13)
 
 | Environment | Evidence | Result |

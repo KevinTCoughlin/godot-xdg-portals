@@ -8,6 +8,17 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- The Inhibit docs now say what happens when the session inhibitor cannot
+  be released after a portal restart, as inside a Flatpak. On GNOME it stays
+  after the game exits, and the user clears it by restarting
+  `xdg-desktop-portal-gtk` or logging out. They also say how far the release
+  is verified: GNOME from the backend source and the fake portal, not yet
+  on a desktop, and KDE and wlroots not at all (#53). Row 15 of the desktop
+  checklist now says how to check the inhibitor is gone. A draft upstream
+  report for `xdg-desktop-portal-gtk` is in `docs/upstream/`.
+
 ## [0.5.0] — 2026-12-11
 
 ### Changed
@@ -220,8 +231,8 @@ Before 1.0 the public API may change in a minor release.
   handle completes again with `Response.OTHER` and a `portal_error`. The
   handle is dead; it used to stay looking live with nothing emitted. Whether
   the session still holds the inhibition depends on the portal's backend: on
-  GNOME it does, until `xdg-desktop-portal-gtk` or the session ends (#53).
-  Capabilities are re-read when the new instance appears, so
+  GNOME it does, until `xdg-desktop-portal-gtk` restarts or the session ends
+  (#53). Capabilities are re-read when the new instance appears, so
   `refresh_capabilities()` is no longer required to notice a restart.
   GameMode is left as gamemoded holds it: a restart does not drop that
   registration, and it is not registered a second time.
