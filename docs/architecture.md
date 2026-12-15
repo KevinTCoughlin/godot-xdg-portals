@@ -242,9 +242,16 @@ Before the `OTHER`s are queued, the worker lists names under
 each of them. A Close that lands releases the cookie; `UnknownObject` means
 that backend was not holding it. The signals are queued only after those
 calls return, so a handler that calls `inhibit()` again is not stacking a
-second inhibitor on the one just released. Inside a Flatpak those names are
+second inhibitor on the one just released. This works because the backend's
+Close handler does not check the caller: `xdg-desktop-portal-gtk` stores the
+frontend's name on the Request and never compares it. A backend that starts
+checking would refuse the call (`BLOCKED`), and the inhibition would be
+reported as unreleased. Inside a Flatpak those names are
 filtered out. The Close cannot be sent, and the `portal_error` for the
-inhibition says it could not be released. The cached interface versions are dropped,
+inhibition says it could not be released. On GNOME the inhibitor then stays
+until `xdg-desktop-portal-gtk` restarts or the session ends. The backend is
+where this should be fixed; see
+[upstream/xdp-gtk-inhibit-restart.md](upstream/xdp-gtk-inhibit-restart.md). The cached interface versions are dropped,
 and the power-saver state is marked unknown and re-read from the new owner.
 A `PropertiesChanged` that invalidates `power-saver-enabled` without carrying
 the new value is re-read the same way: the specification allows either

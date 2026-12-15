@@ -158,7 +158,29 @@ takes a new inhibition in place of the one just released.
 
 Inside a Flatpak the backend bus name is not visible, so that Close cannot
 be sent. The `portal_error` then says the session inhibitor could not be
-released, and a further `inhibit()` adds another one beside it.
+released, and a further `inhibit()` adds another one beside it. On GNOME
+that inhibitor stays after the game exits. The user can clear it by running
+`systemctl --user restart xdg-desktop-portal-gtk`, or by logging out. No
+client-side call can reach it from inside the sandbox.
+
+How far this is verified:
+
+- **GNOME (`xdg-desktop-portal-gtk` 1.15.3).** The leak was seen on hardware
+  (#53). The release is checked against the fake portal in CI, and the
+  backend source shows that its Close handler takes the call from any peer
+  and calls `Uninhibit`. The release has not yet been run on a desktop
+  (row 15 of [native-testing.md](native-testing.md)).
+- **KDE (`xdg-desktop-portal-kde`).** From its source, it has the same gap:
+  it releases the inhibition only when the Request is closed. The same
+  backend Close should release it. Not run on a desktop.
+- **wlroots.** `xdg-desktop-portal-wlr` does not implement Inhibit. Whichever
+  backend `portals.conf` picks for it, often `xdg-desktop-portal-gtk` through
+  `org.freedesktop.ScreenSaver`, decides what happens. Not run on a desktop.
+
+The fix belongs in the backend, which should release an inhibitor when the
+frontend that asked for it leaves the bus. A report for
+`xdg-desktop-portal-gtk` is drafted in
+[upstream/xdp-gtk-inhibit-restart.md](upstream/xdp-gtk-inhibit-restart.md).
 
 The returned handle remains the identifier in `request_completed` and
 `close_request()` even if the portal returns a different internal object path.
@@ -353,7 +375,8 @@ already succeeded emits `request_completed` a second time, with
 granted the inhibition. The second says the handle is dead. On the host the
 addon has already closed the backend Request, so the session inhibitor is
 released with it. Inside a Flatpak that Close cannot be sent, and the
-`portal_error` says the inhibitor may still be held.
+`portal_error` says the inhibitor may still be held (see
+[Inhibit](#inhibit) for how the user clears it).
 
 ### Event order after a portal restart
 

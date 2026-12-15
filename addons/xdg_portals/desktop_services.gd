@@ -435,7 +435,9 @@ func release_game_mode(pid: int = 0) -> bool:
 ## Call this again when the game still wants the session inhibited: that takes
 ## a new inhibition in place of the one just released. Inside a Flatpak the
 ## backend name is not visible, so the release cannot be made and the
-## [signal portal_error] says the inhibitor may still be held.
+## [signal portal_error] says the inhibitor may still be held. On GNOME it then
+## stays after the game exits, until the user restarts
+## [code]xdg-desktop-portal-gtk[/code] or logs out.
 func inhibit(flags: int, reason: String, parent_window: String = "") -> String:
 	if not has_capability(Capability.INHIBIT):
 		return ""
