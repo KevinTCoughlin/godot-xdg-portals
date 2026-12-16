@@ -39,7 +39,7 @@ REUSE_VERSION="6.2.0"
 # it is Objective-C++ built only on macOS, and .clang-format disables
 # formatting for Objective-C. godot-cpp lives under build-*/_deps and is never
 # listed here.
-CXX_FORMAT_FILES=(src/*.cpp src/*.h tests/native/*.c)
+CXX_FORMAT_FILES=(src/*.cpp src/*.h tests/native/*.c tests/fuzz/*.c tests/fuzz/*.cpp tests/fuzz/stub/godot_cpp/variant/*.hpp)
 # The translation units clang-tidy analyses: the Linux build's sources.
 CXX_TIDY_FILES=(src/gvariant_conv.cpp src/register_types.cpp src/xdg_portal_native.cpp)
 GDSCRIPT_DIRS=(addons tests demo)
