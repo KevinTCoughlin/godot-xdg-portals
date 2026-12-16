@@ -61,6 +61,11 @@
 //                            "grant-after-close" accepts its Close and still
 //                            sends Response 0 on that path 300 ms later.
 //
+// In every mode, an Inhibit with the reason "export-late" is answered at once,
+// but its Request object is exported, and the inhibition granted, only
+// EXPORT_LATE_MS later, like xdg-desktop-portal handling the call in a
+// thread. A Request.Close before that fails: the object does not exist yet.
+//
 // Every successful Request.Close is reported back as ActionInvoked
 // ("fixture-request-closed", "closed", [path]) in the last two modes, so the
 // client can be seen releasing what it gave up on. In every mode, posting a
@@ -227,6 +232,8 @@ static guint slow_inhibit_reply_ms = 0;
 // --never-respond, and how long its "late-grant" Inhibit waits to exist.
 static gboolean never_respond = FALSE;
 #define LATE_GRANT_MS 11500
+// The "export-late" Inhibit reason, in every mode.
+#define EXPORT_LATE_MS 300
 
 // Request objects by path (registration id), the paths a client closed, and
 // the Inhibit requests granted and not closed since.
@@ -877,8 +884,8 @@ static gboolean reply_late_inhibit(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
-// --never-respond "late-grant": the Request object appears only now, and the
-// inhibition is granted at once.
+// --never-respond "late-grant", and "export-late": the Request object appears
+// only now, and the inhibition is granted at once.
 static gboolean grant_late(gpointer data) {
 	PendingResponse *pending = data;
 	GError *error = NULL;
@@ -958,7 +965,8 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 		g_variant_unref(options);
 		const gboolean late_grant = never_respond && g_strcmp0(reason, "late-grant") == 0;
 		const gboolean grant_after_close = never_respond && g_strcmp0(reason, "grant-after-close") == 0;
-		if (late_grant) {
+		const gboolean export_late = g_strcmp0(reason, "export-late") == 0;
+		if (late_grant || export_late) {
 			// Replies with a handle whose object does not exist yet, like a
 			// portal still handling the call in a thread.
 			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
@@ -966,7 +974,8 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			pending->handle = handle;
 			pending->sender = g_strdup(sender);
 			pending->is_inhibit = TRUE;
-			g_timeout_add_full(G_PRIORITY_DEFAULT, LATE_GRANT_MS, grant_late, pending, pending_response_free);
+			g_timeout_add_full(G_PRIORITY_DEFAULT, late_grant ? LATE_GRANT_MS : EXPORT_LATE_MS, grant_late,
+					pending, pending_response_free);
 			return;
 		}
 		if (slow_inhibit_reply_ms > 0) {

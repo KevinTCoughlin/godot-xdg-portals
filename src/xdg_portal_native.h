@@ -88,6 +88,10 @@ public:
 	// Returns the request handle, or an empty string when the call could not be
 	// started at all.
 	godot::String inhibit(int p_flags, const godot::String &p_reason, const godot::String &p_parent_window);
+	// Request.Close. For a request the portal has not answered yet, a Close
+	// that fails because the object is not exported yet still counts: the
+	// request is then given up on, released when the portal answers, and never
+	// reported. Returns true then too.
 	bool close_request(const godot::String &p_handle);
 
 	// Session monitoring, version 2 and later. Starts CreateMonitor and returns
@@ -135,7 +139,8 @@ private:
 		// inhibition, until it is closed; it is no longer pending.
 		bool answered = false;
 		// The addon gave up on it (its call's reply timed out, or it missed its
-		// deadline) and the caller was told OTHER. Request.Close has been sent.
+		// deadline) and the caller was told OTHER, or the caller closed it
+		// before the portal had exported it. Request.Close has been sent.
 		// Until the portal confirms that close, or `forget_at_us` passes, the
 		// request stays routed: whatever a late success grants is released,
 		// never reported.
@@ -248,6 +253,10 @@ private:
 	std::vector<int> read_interface_versions(const std::vector<const char *> &p_interfaces);
 	int read_interface_version(const char *p_interface);
 
+	// The start of every request handle this instance issues: the request
+	// path prefix, its sanitized unique name, and the token prefix. Empty
+	// without a connection.
+	godot::String own_request_prefix() const;
 	// Predicts the handle for the next request and registers it, so a Response
 	// is routed to it however early it arrives. `p_interactive` is false for a
 	// request that shows no UI, which then gets a deadline.
@@ -269,6 +278,10 @@ private:
 	// the close that send_abandon_close() sends, or until REQUEST_DEADLINE_MS
 	// from now. Called with state_mutex held.
 	static void abandon_locked(Request &p_request, gint64 p_now_us);
+	// Gives up on `p_handle` if the portal has not answered it, for a Close
+	// the game sent that could not reach it: whatever it grants later is
+	// released, and it is not reported. Returns false when it is not pending.
+	bool abandon_pending(const godot::String &p_handle);
 	// Sends Request.Close for a request given up on, at its current path; a
 	// confirmed close forgets it. Worker only, without state_mutex.
 	void send_abandon_close(const godot::String &p_handle);
