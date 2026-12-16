@@ -8,6 +8,32 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A CreateMonitor answer with a malformed `session_handle` no longer
+  activates the session monitor.** The value was passed through `str()`, so
+  an int, a bool, a container or a path outside
+  `/org/freedesktop/portal/desktop/session/` became the session: the monitor
+  reported active, never received a state, and `stop_session_monitor()` failed
+  on a handle the backend refuses to call. It is now the existing "answered
+  without a session handle" failure, reported on `portal_error`.
+- **An undocumented `Request::Response` code is reported as `OTHER`.** The
+  code was passed through as is, so a portal answering 3 reached
+  `request_completed` with a value `Response` has no name for, and one above
+  `INT32_MAX` arrived negative.
+
+### Added
+
+- `tests/test_fuzz.gd`: seeded property loops over URI and scheme parsing,
+  inhibit flag masks, notification text rules and completion forwarding, and
+  random event sequences checked against the session monitor's invariants.
+- The fake portal answers an OpenURI for `https://hostile.example/` the way a
+  broken or hostile portal could: Responses with the wrong signature, on
+  paths nobody asked for, and forged from a connection that does not own the
+  portal name, then an undocumented code with a 100 000-element array, 24
+  nested variants, non-ASCII text and non-UTF-8 bytes, then a duplicate. The
+  native smoke test checks exactly one completion arrives, with intact results.
+
 ### Changed
 
 - The Inhibit docs now say what happens when the session inhibitor cannot

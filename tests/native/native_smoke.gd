@@ -249,6 +249,8 @@ func _check_async_paths() -> void:
 	_expect(uri_result[0] == uri_handle, "the response should arrive on the OpenURI handle")
 	_expect(uri_result[1] == _portal.Response.CANCELLED, "a cancelled request is reported as such")
 
+	await _check_hostile_responses()
+
 	# Notification actions. The "smoke" notification posted earlier also gets
 	# an action from the fake service, so match on the id rather than taking
 	# the first emission.
@@ -292,6 +294,49 @@ func _check_async_paths() -> void:
 
 	await _check_scalar_conversion()
 	await _check_power_saver_transition()
+
+
+## A portal that misbehaves every way a Response can (HOSTILE_URI in
+## fake_portal.c): wrong signatures, answers on paths nobody asked for, a
+## forged Response from a connection that does not own the portal name, an
+## undocumented code with oversized and deeply nested results, then a
+## duplicate. Exactly one completion comes through: the portal's own, with its
+## code reported as OTHER and its results intact.
+func _check_hostile_responses() -> void:
+	var completions: Array = []
+	var record := func(handle: String, response: int, results: Dictionary) -> void:
+		completions.append([handle, response, results])
+	_portal.request_completed.connect(record)
+	var handle: String = _portal.open_uri("https://hostile.example/")
+	_expect(handle != "", "open_uri should return a handle for the hostile portal")
+	var started := Time.get_ticks_msec()
+	while completions.is_empty() and Time.get_ticks_msec() - started < 5000:
+		await create_timer(0.05).timeout
+	# Long enough for the duplicate, sent straight after, to arrive.
+	await create_timer(0.5).timeout
+	_portal.request_completed.disconnect(record)
+
+	_expect(completions.size() == 1, "one completion, got %d" % completions.size())
+	if completions.is_empty():
+		return
+	var completion: Array = completions[0]
+	_expect(completion[0] == handle, "the completion is for the hostile request")
+	_expect(
+		completion[1] == _portal.Response.OTHER,
+		"an undocumented response code is reported as OTHER, got %s" % [completion[1]]
+	)
+	var results: Dictionary = completion[2]
+	_expect(not results.has("spoofed"), "a Response from a non-owner is ignored")
+	var big: Variant = results.get("big")
+	_expect(
+		big is Array and big.size() == 100000 and big[99999] == "item-99999",
+		"a 100000-element array arrives whole"
+	)
+	_expect_same(results.get("deep"), 7, "24 nested variants unwrap")
+	_expect_same(results.get("text"), "h\u00e9llo \u2713 \U01f600", "non-ASCII text")
+	_expect_same(results.get("path"), "/org/example/odd_path_9", "an object path")
+	_expect_same(results.get("bytes"), PackedByteArray([0xff, 0xfe, 0x00, 0x80]), "non-UTF-8 bytes")
+	_expect_same(results.get("max"), 9223372036854775807, "a t above INT64_MAX is clamped")
 
 
 ## A running portal ends CreateMonitor with response 2. That is a failure to

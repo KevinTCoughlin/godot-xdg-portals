@@ -378,6 +378,9 @@ released with it. Inside a Flatpak that Close cannot be sent, and the
 `portal_error` says the inhibitor may still be held (see
 [Inhibit](#inhibit) for how the user clears it).
 
+`response` is always a `Response` value. A portal that answers with a code
+the specification does not define is reported as `Response.OTHER`.
+
 ### Event order after a portal restart
 
 When the portal service exits or is replaced, the facade emits, in this

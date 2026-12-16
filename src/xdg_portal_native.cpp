@@ -1329,6 +1329,10 @@ void XdgPortalNative::on_request_response(GDBusConnection * /*p_connection*/, co
 	guint32 response = RESPONSE_OTHER;
 	GVariant *results = nullptr;
 	g_variant_get(p_parameters, "(u@a{sv})", &response, &results);
+	// Only 0, 1 and 2 are defined. Any other code is reported as OTHER, not
+	// passed on as a value the Response enum has no name for: one above
+	// INT32_MAX even turned negative on its way to the caller.
+	response = std::min(response, RESPONSE_OTHER);
 	const Dictionary payload = gvariant_dict_to_dictionary(results);
 	if (results != nullptr) {
 		g_variant_unref(results);
