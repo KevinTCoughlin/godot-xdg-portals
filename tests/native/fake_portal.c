@@ -67,6 +67,13 @@
 // notification with the id "fixture-held-inhibitions" is answered with
 // ActionInvoked ("fixture-held-inhibitions", "held", [count]): the number of
 // inhibitions granted and not yet closed.
+//
+// In every mode, an OpenURI for HOSTILE_URI is answered by a portal that
+// misbehaves every way a Response can: a wrong signature twice, Responses on
+// request paths nobody asked for (more than the client holds unclaimed), a
+// Response on the real path from a connection that does not own the portal
+// name, then the real Response with an undocumented code (G_MAXUINT32) and
+// oversized, deeply nested and non-ASCII results, then a duplicate Response 0.
 //   --wedged-bus PATH        Do not act as a portal at all: listen on the unix
 //                            socket PATH and never answer, like a session bus
 //                            that accepts connections and then hangs.
@@ -565,6 +572,103 @@ static void schedule_response(const gchar *sender, gchar *handle, guint32 respon
 			pending_response_free);
 }
 
+#define HOSTILE_URI "https://hostile.example/"
+// More strangers than the client's MAX_UNCLAIMED_RESPONSES (32).
+#define HOSTILE_STRANGERS 40
+#define HOSTILE_BIG_ARRAY 100000
+#define HOSTILE_NESTING 24
+
+typedef struct {
+	gchar *sender;
+	gchar *handle;
+} HostileRequest;
+
+static void hostile_request_free(gpointer data) {
+	HostileRequest *hostile = data;
+	g_free(hostile->sender);
+	g_free(hostile->handle);
+	g_free(hostile);
+}
+
+static void emit_to(GDBusConnection *connection, const gchar *destination, const gchar *path,
+		const gchar *what, GVariant *parameters) {
+	GError *err = NULL;
+	const gboolean ok = g_dbus_connection_emit_signal(connection, destination, path,
+			"org.freedesktop.portal.Request", "Response", parameters, &err);
+	printf("fake-portal: hostile %s on %s: %s\n", what, path, ok ? "ok" : err->message);
+	fflush(stdout);
+	g_clear_error(&err);
+}
+
+static GVariant *hostile_results(void) {
+	GVariantBuilder results;
+	g_variant_builder_init(&results, G_VARIANT_TYPE("a{sv}"));
+	GVariantBuilder big;
+	g_variant_builder_init(&big, G_VARIANT_TYPE("as"));
+	for (guint i = 0; i < HOSTILE_BIG_ARRAY; i++) {
+		gchar *item = g_strdup_printf("item-%u", i);
+		g_variant_builder_add(&big, "s", item);
+		g_free(item);
+	}
+	g_variant_builder_add(&results, "{sv}", "big", g_variant_builder_end(&big));
+	GVariant *deep = g_variant_new_int32(7);
+	for (guint i = 0; i < HOSTILE_NESTING; i++) {
+		deep = g_variant_new_variant(deep);
+	}
+	g_variant_builder_add(&results, "{sv}", "deep", deep);
+	g_variant_builder_add(&results, "{sv}", "text", g_variant_new_string("h\xc3\xa9llo \xe2\x9c\x93 \xf0\x9f\x98\x80"));
+	g_variant_builder_add(&results, "{sv}", "path", g_variant_new_object_path("/org/example/odd_path_9"));
+	static const guint8 bytes[] = { 0xff, 0xfe, 0x00, 0x80 };
+	g_variant_builder_add(&results, "{sv}", "bytes",
+			g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, bytes, sizeof(bytes), sizeof(guint8)));
+	g_variant_builder_add(&results, "{sv}", "max", g_variant_new_uint64(G_MAXUINT64));
+	return g_variant_builder_end(&results);
+}
+
+static gboolean emit_hostile_responses(gpointer data) {
+	const HostileRequest *hostile = data;
+	emit_to(bus, hostile->sender, hostile->handle, "(u)", g_variant_new("(u)", 0));
+	GVariantBuilder strings;
+	g_variant_builder_init(&strings, G_VARIANT_TYPE("a{ss}"));
+	emit_to(bus, hostile->sender, hostile->handle, "(ua{ss})",
+			g_variant_new("(ua{ss})", 0, &strings));
+
+	gchar *prefix = g_path_get_dirname(hostile->handle);
+	for (guint i = 0; i < HOSTILE_STRANGERS; i++) {
+		gchar *stranger = g_strdup_printf("%s/stranger_%u", prefix, i);
+		emit_to(bus, hostile->sender, stranger, "stranger",
+				g_variant_new("(u@a{sv})", 0, g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0)));
+		g_free(stranger);
+	}
+	g_free(prefix);
+
+	// Unicast from a connection that owns no portal name: only the sender
+	// check stands between this and a forged success.
+	GError *error = NULL;
+	gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, NULL, &error);
+	GDBusConnection *spoofer = address == NULL ? NULL : g_dbus_connection_new_for_address_sync(address, G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, &error);
+	g_free(address);
+	if (spoofer == NULL) {
+		g_printerr("fake-portal: spoofing connection: %s\n", error->message);
+		g_clear_error(&error);
+	} else {
+		GVariantBuilder spoofed;
+		g_variant_builder_init(&spoofed, G_VARIANT_TYPE("a{sv}"));
+		g_variant_builder_add(&spoofed, "{sv}", "spoofed", g_variant_new_boolean(TRUE));
+		emit_to(spoofer, hostile->sender, hostile->handle, "spoofed",
+				g_variant_new("(ua{sv})", 0, &spoofed));
+		g_dbus_connection_flush_sync(spoofer, NULL, NULL);
+		g_dbus_connection_close_sync(spoofer, NULL, NULL);
+		g_object_unref(spoofer);
+	}
+
+	emit_to(bus, hostile->sender, hostile->handle, "real",
+			g_variant_new("(u@a{sv})", G_MAXUINT32, hostile_results()));
+	emit_to(bus, hostile->sender, hostile->handle, "duplicate",
+			g_variant_new("(u@a{sv})", 0, g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0)));
+	return G_SOURCE_REMOVE;
+}
+
 // Exports a Request object at `path`, as a portal does before it replies.
 static gboolean export_request(GDBusConnection *connection, const gchar *path, GError **error) {
 	const guint id = g_dbus_connection_register_object(connection, path,
@@ -1048,6 +1152,16 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			gchar *handle = request_path_for(sender, options);
 			g_variant_unref(options);
 			g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", handle));
+			const gchar *uri = NULL;
+			g_variant_get_child(parameters, 1, "&s", &uri);
+			if (g_strcmp0(uri, HOSTILE_URI) == 0) {
+				HostileRequest *hostile = g_new0(HostileRequest, 1);
+				hostile->sender = g_strdup(sender);
+				hostile->handle = handle;
+				g_timeout_add_full(G_PRIORITY_DEFAULT, response_delay_ms, emit_hostile_responses,
+						hostile, hostile_request_free);
+				return;
+			}
 			if (orphan_backend) {
 				// The request stays unanswered. Dropping the frontend name is
 				// the restart: the backend objects stay exported.
