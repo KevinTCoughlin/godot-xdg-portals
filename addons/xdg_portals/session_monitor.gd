@@ -33,6 +33,11 @@ const _RESPONSE_CANCELLED := 1
 ## their session is still pending.
 const _MAX_EARLY_STATES := 8
 
+## Where every portal session object lives. A [code]session_handle[/code]
+## outside it is malformed: the backend refuses to call it, so a monitor on it
+## could never be answered or closed.
+const _SESSION_PATH_PREFIX := "/org/freedesktop/portal/desktop/session/"
+
 ## Set by the facade whenever its backend changes.
 var backend: DesktopServicesBackend = null
 ## Mirrors the facade's view of the portal bus name. While it is unowned,
@@ -117,7 +122,7 @@ func handle_request_completed(handle: String, response: int, results: Dictionary
 		return true
 	if _abandoned.has(handle):
 		_abandoned.erase(handle)
-		var orphan := str(results.get("session_handle", ""))
+		var orphan := _session_handle_of(results)
 		if response == _RESPONSE_SUCCESS and not orphan.is_empty() and portal_owned:
 			backend.close_session(orphan)
 		return true
@@ -193,7 +198,7 @@ func _end() -> void:
 func _on_created(response: int, results: Dictionary) -> void:
 	var early := _early
 	_early = []
-	var session := str(results.get("session_handle", "")) if response == _RESPONSE_SUCCESS else ""
+	var session := _session_handle_of(results) if response == _RESPONSE_SUCCESS else ""
 	if session.is_empty():
 		# A request lost to a portal restart never gets here: the backend
 		# reports the presence change first, which abandons it. Any other
@@ -236,3 +241,13 @@ func _apply(session: String, screensaver_active: Variant, portal_state: int) -> 
 	# and only for the session still being monitored.
 	if portal_state == STATE_QUERY_END and _session == session and portal_owned:
 		backend.inhibit_query_end_response(session)
+
+
+## The session a CreateMonitor answer names, or "" when it names none. Only a
+## string under the portal's session path counts: [method str] would turn an
+## int, a bool or a container into text that looks like a handle.
+static func _session_handle_of(results: Dictionary) -> String:
+	var value: Variant = results.get("session_handle", "")
+	if not value is String or not String(value).begins_with(_SESSION_PATH_PREFIX):
+		return ""
+	return value
