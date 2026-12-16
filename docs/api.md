@@ -141,6 +141,14 @@ inhibition is still running, it stays in effect until the handle is closed
 with `close_request()` (which calls `org.freedesktop.portal.Request.Close`)
 or the application exits.
 
+`close_request()` may be called before the answer arrives, even in the same
+frame as `inhibit()`. xdg-desktop-portal may not have exported the Request
+object yet, and the Close then fails at the portal; the addon still treats the
+request as closed. It returns `true`, the request is never reported on
+`request_completed`, and whatever the portal grants it later is closed
+straight away. Closing a handle that is already closed returns `false`
+without a bus call.
+
 If that portal service exits or is replaced, the same handle completes again
 with `Response.OTHER` (and a `portal_error`). The handle is dead.
 `close_request()` is not needed and would fail: the request object went with

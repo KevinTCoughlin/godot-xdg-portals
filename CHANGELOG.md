@@ -10,6 +10,18 @@ Before 1.0 the public API may change in a minor release.
 
 ### Fixed
 
+- **`close_request()` on an inhibit the portal has not answered yet no longer
+  leaves it held.** xdg-desktop-portal handles `Inhibit` in a thread and
+  exports the Request object only then, so a Close sent in the frame
+  `inhibit()` was called failed with "Object does not exist". The call
+  returned `false`, and the grant that followed stayed held until the game
+  exited, with `request_completed` reporting it as a success. Now the close
+  counts: what the request grants later is released, it is not reported, and
+  `close_request()` returns `true`. Reproduced against xdg-desktop-portal
+  1.22.1 on a private bus.
+- **Closing a handle twice is quiet.** A second `close_request()` on a handle
+  this addon issued and already closed or released returns `false` without a
+  blocking bus call or a `portal_error`.
 - **A CreateMonitor answer with a malformed `session_handle` no longer
   activates the session monitor.** The value was passed through `str()`, so
   an int, a bool, a container or a path outside
@@ -24,6 +36,13 @@ Before 1.0 the public API may change in a minor release.
 
 ### Added
 
+- `scripts/run_fuzz.sh` and `tests/fuzz/`: libFuzzer targets for the
+  GVariant converter on untrusted serialized values, and for D-Bus messages
+  off the wire through the signal handlers' parsing, with ASan and UBSan.
+  The converter is compiled unchanged against stand-in godot-cpp types.
+- The fake portal answers an Inhibit with the reason `export-late` before its
+  Request object exists, like xdg-desktop-portal; the native smoke test
+  closes it at once and checks nothing is left held.
 - `tests/test_fuzz.gd`: seeded property loops over URI and scheme parsing,
   inhibit flag masks, notification text rules and completion forwarding, and
   random event sequences checked against the session monitor's invariants.

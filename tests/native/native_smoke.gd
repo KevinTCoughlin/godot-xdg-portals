@@ -82,6 +82,7 @@ func _initialize() -> void:
 			_check_notification_sync()
 			_check_teardown_mid_request()
 			await _check_async_paths()
+			await _check_close_before_grant()
 			await _check_failed_session_monitor()
 			await _check_session_monitor()
 		"slow-start":
@@ -294,6 +295,40 @@ func _check_async_paths() -> void:
 
 	await _check_scalar_conversion()
 	await _check_power_saver_transition()
+
+
+## The game closes an inhibit in the frame it asked for it, before the portal
+## has exported the Request object (the "export-late" reason in
+## fake_portal.c). xdg-desktop-portal handles Inhibit in a thread, so the
+## Close fails there too. The close still counts: the grant that follows is
+## released, never reported, and nothing is left held.
+func _check_close_before_grant() -> void:
+	var completions: Array = []
+	var record := func(handle: String, response: int, _r: Dictionary) -> void:
+		completions.append([handle, response])
+	_portal.request_completed.connect(record)
+	var errors: Array = []
+	var record_error := func(context: String, message: String) -> void:
+		errors.append([context, message])
+	_portal.portal_error.connect(record_error)
+
+	var handle: String = _portal.inhibit(_portal.InhibitFlags.IDLE, "export-late")
+	_expect(handle != "", "inhibit should return a handle")
+	_expect(_portal.close_request(handle), "closing a pending inhibit is accepted")
+	# Past EXPORT_LATE_MS in fake_portal.c, and the Close the grant needs.
+	await create_timer(0.8).timeout
+	_expect(
+		completions.filter(func(c: Array) -> bool: return c[0] == handle).is_empty(),
+		"a request closed by the game is not reported, got %s" % [completions]
+	)
+	var held: int = await _held_inhibitions()
+	_expect(held == 0, "the late grant is released, the fixture holds %d" % held)
+	# Closing twice is a no-op: false, with no bus call and no error.
+	_expect(not _portal.close_request(handle), "a released handle cannot be closed again")
+	await process_frame
+	_expect(errors.is_empty(), "and neither close raises portal_error, got %s" % [errors])
+	_portal.request_completed.disconnect(record)
+	_portal.portal_error.disconnect(record_error)
 
 
 ## A portal that misbehaves every way a Response can (HOSTILE_URI in

@@ -45,6 +45,10 @@ bool debug_enabled() {
 		}                                             \
 	} while (0)
 
+// Every handle_token this extension sends starts with this, so a handle under
+// this prefix on its own connection is one it issued.
+constexpr const char *REQUEST_TOKEN_PREFIX = "godot_xdg_";
+
 // Response code used whenever a request ends without the portal's answer.
 constexpr guint32 RESPONSE_OTHER = 2;
 
@@ -1107,17 +1111,26 @@ int XdgPortalNative::game_mode_unregister(int p_pid) {
 
 // --- Requests ---------------------------------------------------------------
 
-String XdgPortalNative::begin_request(String &r_token, const char *p_context, bool p_interactive) {
+String XdgPortalNative::own_request_prefix() const {
 	const String unique = sanitized_unique_name(connection);
 	if (unique.is_empty()) {
+		return String();
+	}
+	return "/org/freedesktop/portal/desktop/request/" + unique + "/" + REQUEST_TOKEN_PREFIX;
+}
+
+String XdgPortalNative::begin_request(String &r_token, const char *p_context, bool p_interactive) {
+	const String prefix = own_request_prefix();
+	if (prefix.is_empty()) {
 		return String();
 	}
 
 	const std::scoped_lock guard(state_mutex);
 	const guint counter = ++handle_counter;
-	r_token = vformat("godot_xdg_%d_%d", static_cast<int64_t>(counter),
+	const String suffix = vformat("%d_%d", static_cast<int64_t>(counter),
 			static_cast<int64_t>(g_random_int() & 0x7fffffff));
-	const String handle = "/org/freedesktop/portal/desktop/request/" + unique + "/" + r_token;
+	r_token = String(REQUEST_TOKEN_PREFIX) + suffix;
+	const String handle = prefix + suffix;
 
 	Request request;
 	request.path = handle;
@@ -1130,6 +1143,18 @@ String XdgPortalNative::begin_request(String &r_token, const char *p_context, bo
 	request_paths[handle] = handle;
 	calls_in_flight++;
 	return handle;
+}
+
+bool XdgPortalNative::abandon_pending(const String &p_handle) {
+	const std::scoped_lock guard(state_mutex);
+	const auto it = requests.find(p_handle);
+	if (it == requests.end() || it->second.answered) {
+		return false;
+	}
+	if (!it->second.abandoned) {
+		abandon_locked(it->second, g_get_monotonic_time());
+	}
+	return true;
 }
 
 void XdgPortalNative::forget_request_locked(const String &p_handle) {
@@ -1201,6 +1226,7 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 			(g_error_matches(p_error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
 					g_error_matches(p_error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY));
 	bool owned = false;
+	bool was_abandoned = false;
 	String call_context;
 	{
 		const std::scoped_lock guard(state_mutex);
@@ -1220,6 +1246,7 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		}
 		if (owned) {
 			call_context = it->second.context;
+			was_abandoned = it->second.abandoned;
 			if (unanswered) {
 				abandon_locked(it->second, g_get_monotonic_time());
 			} else {
@@ -1238,6 +1265,11 @@ void XdgPortalNative::on_call_failed(const String &p_handle, const GError *p_err
 		send_abandon_close(p_handle);
 		arm_request_sweep();
 	}
+	// The game closed it while the call was in flight: a closed request
+	// reports nothing, by specification.
+	if (was_abandoned) {
+		return;
+	}
 	emit_error(call_context, p_error != nullptr ? String::utf8(p_error->message) : String("The portal call failed."));
 	// Complete the request locally: a caller waiting on `request_completed`
 	// must never be stranded because the call itself failed.
@@ -1250,6 +1282,7 @@ void XdgPortalNative::on_call_started(const String &p_handle, const String &p_ac
 	// there is never a moment when neither routes to the request.
 	UnclaimedResponse early;
 	bool answered_early = false;
+	bool closed_by_caller = false;
 	{
 		const std::scoped_lock guard(state_mutex);
 		calls_in_flight--;
@@ -1259,6 +1292,9 @@ void XdgPortalNative::on_call_started(const String &p_handle, const String &p_ac
 			request_paths.erase(it->second.path);
 			it->second.path = p_actual_path;
 		}
+		// Only close_request() abandons a request whose call is still in
+		// flight: a deadline is never due before the call times out.
+		closed_by_caller = it != requests.end() && it->second.abandoned;
 		// A Response on that path may have overtaken this reply.
 		for (auto pending = unclaimed_responses.begin(); pending != unclaimed_responses.end(); ++pending) {
 			if (pending->path == p_actual_path) {
@@ -1275,6 +1311,11 @@ void XdgPortalNative::on_call_started(const String &p_handle, const String &p_ac
 	if (answered_early) {
 		XDGP_LOG("delivering an early Response on %s\n", early.path.utf8().get_data());
 		deliver_response(early.path, early.response, early.results);
+	}
+	// The portal exports the Request object before it replies, so the Close
+	// that failed earlier can reach it now.
+	if (closed_by_caller) {
+		send_abandon_close(p_handle);
 	}
 }
 
@@ -1395,6 +1436,11 @@ bool XdgPortalNative::close_request(const String &p_handle) {
 		const auto it = requests.find(p_handle);
 		if (it != requests.end()) {
 			actual_path = it->second.path;
+		} else if (p_handle.begins_with(own_request_prefix())) {
+			// One of ours, and no longer tracked: closed already, answered and
+			// ended, or released by the addon. Its object is gone, so a second
+			// close would only block on the bus to be told so.
+			return false;
 		}
 	}
 	GError *error = nullptr;
@@ -1403,6 +1449,18 @@ bool XdgPortalNative::close_request(const String &p_handle) {
 			G_DBUS_CALL_FLAGS_NONE, SYNC_CALL_TIMEOUT_MS, cancellable, &error);
 
 	if (reply == nullptr) {
+		// A request the portal has not answered may not exist there yet:
+		// xdg-desktop-portal handles Inhibit in a thread and exports the
+		// Request object only then, so a Close sent in the frame inhibit()
+		// was called fails. Giving up on the handle here would leave the
+		// grant that follows held, with nobody to close it.
+		if (abandon_pending(p_handle)) {
+			XDGP_LOG("Close for pending %s failed; it is released when the portal answers\n",
+					p_handle.utf8().get_data());
+			g_clear_error(&error);
+			run_on_worker([this]() { arm_request_sweep(); });
+			return true;
+		}
 		if (error != nullptr) {
 			emit_error("Request.Close", String::utf8(error->message));
 			g_error_free(error);
