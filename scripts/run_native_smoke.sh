@@ -27,6 +27,12 @@
 #                started again. The pending request and a previously granted
 #                inhibition must complete as OTHER, capabilities must refresh,
 #                and the client must follow the new instance.
+#   activation   The portal exits; the client sends Inhibit while the name
+#                is unowned, and the bus starts a new instance for it, as a
+#                session bus with the portal installed does. The client sees
+#                the new owner as a replacement and reports the request lost,
+#                but the new instance got the call: what it grants must be
+#                released, not left held with nobody to close it.
 #   gamemode-restart
 #                The fixture also owns gamemoded's bus name, and restarts it
 #                after the first registration, forgetting every pid. The
@@ -34,10 +40,11 @@
 #   stale-read   The portal emits power-saver enabled, then answers the Get
 #                with disabled, and keeps answering that way. The cache must
 #                stay enabled: the reply is older than the signal.
-#   slow-reply   The portal holds its Inhibit reply past the client's
-#                timeout, then grants the inhibition anyway. The request
+#   slow-reply   The portal holds its Inhibit and RegisterGame replies past
+#                the client's timeout, then grants them anyway. The request
 #                completes as OTHER, and the client must close what the
-#                late grant left behind.
+#                late grant left behind; a release must drop the late
+#                registration.
 #   never-answer The portal answers no request. Inhibit and CreateMonitor
 #                must complete as OTHER at the request deadline and be closed;
 #                OpenURI must keep waiting. An Inhibit granted after the
@@ -68,7 +75,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-ALL_MODES=(default immediate slow-start restart gamemode-restart stale-read slow-reply never-answer orphan-inhibit wedged-bus)
+ALL_MODES=(default immediate slow-start restart activation gamemode-restart stale-read slow-reply never-answer orphan-inhibit wedged-bus)
 MODES=()
 SANITIZE=0
 while [[ $# -gt 0 ]]; do
@@ -82,7 +89,7 @@ while [[ $# -gt 0 ]]; do
 			MODES+=("$2")
 			shift 2
 			;;
-		-h|--help) sed -n '6,63p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
+		-h|--help) sed -n '6,70p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
 		*) echo "Unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -183,6 +190,28 @@ echo "Building the fake portal fixture…"
 cc -std=c11 -Wall -Wextra -O1 -o "$WORK_DIR/fake-portal" \
 	"$REPO_ROOT/tests/native/fake_portal.c" $(pkg-config --cflags --libs gio-2.0)
 
+# Every pass runs on a bus that can start only what is in this directory: the
+# fixture, in the activation pass, and nothing in any other. A default session
+# bus would start whatever portal is installed on this machine when the name is
+# unowned, which the restart passes make it.
+mkdir -p "$WORK_DIR/services"
+cat > "$WORK_DIR/bus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <keep_umask/>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>$WORK_DIR/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+
 # The suite refers to `class_name` types (DesktopServicesBackend and friends), which
 # are only resolvable once Godot has written the global class cache. On a fresh
 # checkout .godot/ does not exist yet, so this import pass is required — without
@@ -213,9 +242,27 @@ run_session_pass() {
 		orphan-inhibit) options=(--orphan-backend) ;;
 		gamemode-restart) options=(--gamemode-daemon-restart) ;;
 		stale-read) options=(--stale-power-get) ;;
-		slow-reply) options=(--slow-inhibit-reply 2600) ;;
+		slow-reply) options=(--slow-inhibit-reply 2600 --slow-gamemode-reply 2600) ;;
+		activation) options=(--exit-after-open-uri) ;;
 		never-answer) options=(--never-respond) ;;
 	esac
+
+	if [[ "$mode" == "activation" ]]; then
+		# What the bus runs to start the portal again. The activated fixture
+		# finds the bus through DBUS_STARTER_ADDRESS.
+		{
+			echo '#!/usr/bin/env bash'
+			# Expanded by the activated script, not here.
+			# shellcheck disable=SC2016
+			echo 'export DBUS_SESSION_BUS_ADDRESS="${DBUS_STARTER_ADDRESS:-$DBUS_SESSION_BUS_ADDRESS}"'
+			printf 'exec %q >> %q 2>&1\n' "$WORK_DIR/fake-portal" "$log"
+		} > "$WORK_DIR/activate-portal"
+		chmod +x "$WORK_DIR/activate-portal"
+		printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=%s\n' \
+			"$WORK_DIR/activate-portal" > "$WORK_DIR/services/org.freedesktop.portal.Desktop.service"
+	else
+		rm -f "$WORK_DIR/services/org.freedesktop.portal.Desktop.service"
+	fi
 
 	if [[ "$mode" == "restart" ]]; then
 		# The first instance exits on its own mid-request; a well-behaved one
@@ -281,7 +328,8 @@ for mode in "${MODES[@]}"; do
 	status=0
 	# The single quotes are deliberate: "$1" is the inner shell's argument.
 	# shellcheck disable=SC2016
-	dbus-run-session -- bash -euo pipefail -c 'run_session_pass "$1"' _ "$mode" || status=$?
+	dbus-run-session --config-file="$WORK_DIR/bus.conf" -- \
+		bash -euo pipefail -c 'run_session_pass "$1"' _ "$mode" || status=$?
 	if [[ "$status" -ne 0 ]]; then
 		failed_modes+=("$mode")
 		if [[ -f "$WORK_DIR/portal-$mode.log" ]]; then

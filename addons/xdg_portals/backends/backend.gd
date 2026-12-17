@@ -58,6 +58,11 @@ signal inhibit_state_changed(
 ## Emitted when the portal closes a session on its own.
 signal session_closed(session_handle: String)
 
+## What [method game_mode_register] returns when the portal did not answer in
+## time. Not a portal code: the call may still register the pid, so the
+## registration is unknown rather than refused.
+const GAME_MODE_UNANSWERED := -2
+
 
 ## Short identifier used for diagnostics, e.g. [code]"native"[/code].
 func get_backend_name() -> String:
@@ -97,7 +102,8 @@ func game_mode_query_status(_pid: int) -> int:
 	return -1
 
 
-## Returns 0 on success and -1 on failure, matching the portal interface.
+## Returns 0 on success and -1 on failure, matching the portal interface, or
+## [constant GAME_MODE_UNANSWERED] when the portal did not answer in time.
 func game_mode_register(_pid: int) -> int:
 	return -1
 

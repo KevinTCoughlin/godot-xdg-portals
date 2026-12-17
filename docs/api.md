@@ -104,7 +104,14 @@ reported on `portal_error` with context `GameMode.RegisterGame`, and the hold
 is dropped.
 
 These three calls are synchronous with a 2-second timeout — they are
-non-interactive and show no UI.
+non-interactive and show no UI. A `RegisterGame` that gets no answer in that
+time returns `false`, but the portal may still register the pid: it can be
+waiting on `gamemoded` to start. That pid is remembered as unanswered.
+`release_game_mode()` then calls `UnregisterGame` for it, and a later
+`request_game_mode()` that the portal refuses as a duplicate takes the hold
+over when `QueryStatus` says the pid is registered. Leaving the tree releases
+it too. Before, such a registration stayed until the game exited: the facade
+held nothing, so the release made no call.
 
 ## Inhibit
 

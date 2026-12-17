@@ -51,6 +51,11 @@
 //                            Response 0, like a portal that was still
 //                            starting. Until then a Request.Close for it
 //                            fails: the object does not exist yet.
+//   --slow-gamemode-reply MS Hold every RegisterGame reply for MS, longer than
+//                            the client waits, then register the pid and
+//                            reply 0, like a portal waiting on gamemoded to
+//                            start. The registration holds after the client
+//                            was told the call got no answer.
 //   --never-respond          Answer Inhibit, CreateMonitor and OpenURI with
 //                            their handle and never send a Response, like a
 //                            portal whose permission store denies every
@@ -229,6 +234,8 @@ static gchar *monitor_sender = NULL;
 
 // --slow-inhibit-reply: how long each Inhibit reply is held, 0 for not at all.
 static guint slow_inhibit_reply_ms = 0;
+// --slow-gamemode-reply: the same for RegisterGame.
+static guint slow_gamemode_reply_ms = 0;
 // --never-respond, and how long its "late-grant" Inhibit waits to exist.
 static gboolean never_respond = FALSE;
 #define LATE_GRANT_MS 11500
@@ -884,6 +891,23 @@ static gboolean reply_late_inhibit(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
+typedef struct {
+	GDBusMethodInvocation *invocation;
+	gint32 pid;
+} LateRegistration;
+
+// Registers a pid whose RegisterGame reply was held, after the client gave up
+// on it, and replies as a portal that got there in the end would.
+static gboolean register_late(gpointer data) {
+	LateRegistration *late = data;
+	const gboolean added = g_hash_table_add(registered_pids, GINT_TO_POINTER(late->pid));
+	printf("fake-portal: late RegisterGame for %d\n", late->pid);
+	fflush(stdout);
+	g_dbus_method_invocation_return_value(late->invocation, g_variant_new("(i)", added ? 0 : -1));
+	g_free(late);
+	return G_SOURCE_REMOVE;
+}
+
 // --never-respond "late-grant", and "export-late": the Request object appears
 // only now, and the inhibition is granted at once.
 static gboolean grant_late(gpointer data) {
@@ -930,6 +954,11 @@ static void handle_method_call(GDBusConnection *connection, const gchar *sender,
 			// already knows, with -1. A set that answered 0 both times hid that.
 			if (g_hash_table_contains(registered_pids, GINT_TO_POINTER(pid))) {
 				g_dbus_method_invocation_return_value(invocation, g_variant_new("(i)", -1));
+			} else if (slow_gamemode_reply_ms > 0) {
+				LateRegistration *late = g_new0(LateRegistration, 1);
+				late->invocation = invocation;
+				late->pid = pid;
+				g_timeout_add(slow_gamemode_reply_ms, register_late, late);
 			} else {
 				g_hash_table_add(registered_pids, GINT_TO_POINTER(pid));
 				g_dbus_method_invocation_return_value(invocation, g_variant_new("(i)", 0));
@@ -1437,6 +1466,8 @@ int main(int argc, char **argv) {
 		if (g_strcmp0(option, "--response-delay") == 0 && value != NULL && parse_uint(value, &response_delay_ms)) {
 			i++;
 		} else if (g_strcmp0(option, "--slow-inhibit-reply") == 0 && value != NULL && parse_uint(value, &slow_inhibit_reply_ms)) {
+			i++;
+		} else if (g_strcmp0(option, "--slow-gamemode-reply") == 0 && value != NULL && parse_uint(value, &slow_gamemode_reply_ms)) {
 			i++;
 		} else if (g_strcmp0(option, "--never-respond") == 0) {
 			never_respond = TRUE;

@@ -881,26 +881,43 @@ void XdgPortalNative::fail_pending_requests(const PortalLossReasons &p_reasons, 
 	// Public handle, then the backend object path.
 	std::vector<std::pair<String, String>> dropped_inhibitions;
 	std::vector<String> inhibit_paths;
+	// Unanswered requests kept routed after the change.
+	std::vector<String> kept;
 	{
 		const std::scoped_lock guard(state_mutex);
-		for (const auto &entry : requests) {
+		const gint64 now = g_get_monotonic_time();
+		for (auto it = requests.begin(); it != requests.end();) {
+			Request &request = it->second;
 			// Abandoned requests were already reported. Their backend object
 			// may still be holding an inhibitor the frontend Close never
-			// reached, so they are closed below and not reported again.
-			if (entry.second.is_inhibit) {
-				inhibit_paths.push_back(entry.second.path);
+			// reached, so they are closed below and not reported again. A
+			// request kept from an earlier change was released then.
+			if (request.is_inhibit && !request.lost) {
+				inhibit_paths.push_back(request.path);
 			}
-			if (entry.second.abandoned) {
+			if (request.answered) {
+				// Granted by the instance that is gone, and ended with it.
+				if (request.is_inhibit) {
+					dropped_inhibitions.emplace_back(it->first, request.path);
+				}
+				request_paths.erase(request.path);
+				request_paths.erase(it->first);
+				it = requests.erase(it);
 				continue;
 			}
-			if (!entry.second.answered) {
-				failed.emplace_back(entry.first, entry.second.context);
-			} else if (entry.second.is_inhibit) {
-				dropped_inhibitions.emplace_back(entry.first, entry.second.path);
+			// Unanswered. The call may not have gone to the old instance:
+			// one sent just before this client saw the change, or one the
+			// bus held for activation, reaches the new owner. Forgetting it
+			// would leave whatever that instance grants held, with nobody to
+			// close it. Report it lost once, and keep it routed as abandoned.
+			if (!request.abandoned) {
+				failed.emplace_back(it->first, request.context);
+				abandon_locked(request, now);
 			}
+			request.lost = true;
+			kept.push_back(it->first);
+			++it;
 		}
-		requests.clear();
-		request_paths.clear();
 		unclaimed_responses.clear();
 	}
 	// Before any signal: a handler that calls inhibit() again on OTHER must
@@ -914,6 +931,18 @@ void XdgPortalNative::fail_pending_requests(const PortalLossReasons &p_reasons, 
 	report_lost_requests(failed, p_reasons.pending);
 	report_lost_inhibitions(dropped_inhibitions, unreleased, p_reasons.inhibit_ended,
 			p_reasons.inhibit_unreleased);
+	if (kept.empty()) {
+		return;
+	}
+	// Only while a new instance owns the name: a Close to an unowned name
+	// reaches nobody. Those requests are closed when an owner appears, or
+	// forgotten by the sweep.
+	if (p_available) {
+		for (const String &handle : kept) {
+			send_abandon_close(handle);
+		}
+	}
+	arm_request_sweep();
 }
 
 void XdgPortalNative::emit_portal_presence(bool p_available) {
@@ -941,7 +970,10 @@ String XdgPortalNative::get_unavailable_reason() const {
 }
 
 GVariant *XdgPortalNative::call_portal_sync(const char *p_interface, const char *p_method,
-		GVariant *p_params, const GVariantType *p_reply_type, const char *p_context) {
+		GVariant *p_params, const GVariantType *p_reply_type, const char *p_context, bool *r_unanswered) {
+	if (r_unanswered != nullptr) {
+		*r_unanswered = false;
+	}
 	if (connection == nullptr) {
 		if (p_params != nullptr) {
 			g_variant_unref(g_variant_ref_sink(p_params));
@@ -955,6 +987,10 @@ GVariant *XdgPortalNative::call_portal_sync(const char *p_interface, const char 
 			SYNC_CALL_TIMEOUT_MS, cancellable, &error);
 	if (reply == nullptr) {
 		if (error != nullptr) {
+			if (r_unanswered != nullptr) {
+				*r_unanswered = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+						g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY);
+			}
 			emit_error(String::utf8(p_context), String::utf8(error->message));
 			g_error_free(error);
 		}
@@ -1084,11 +1120,14 @@ int XdgPortalNative::game_mode_query_status(int p_pid) {
 }
 
 int XdgPortalNative::game_mode_register(int p_pid) {
+	bool unanswered = false;
 	GVariant *reply = call_portal_sync(IFACE_GAME_MODE, "RegisterGame",
 			g_variant_new("(i)", static_cast<gint32>(p_pid)), G_VARIANT_TYPE("(i)"),
-			"GameMode.RegisterGame");
+			"GameMode.RegisterGame", &unanswered);
 	if (reply == nullptr) {
-		return -1;
+		// A late registration still holds GameMode. Telling the caller it
+		// failed outright would leave it with nothing to release.
+		return unanswered ? GAME_MODE_UNANSWERED : -1;
 	}
 	gint32 result = -1;
 	g_variant_get(reply, "(i)", &result);
@@ -1554,7 +1593,7 @@ void XdgPortalNative::release_abandoned(const String &p_path, const Dictionary &
 	const String session = p_results.get("session_handle", String());
 	if (is_session_handle(session)) {
 		g_dbus_connection_call(connection, PORTAL_BUS_NAME, session.utf8().get_data(), IFACE_SESSION,
-				"Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+				"Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, nullptr, nullptr, nullptr);
 	}
 }
 
@@ -1568,8 +1607,9 @@ void XdgPortalNative::close_request_path_no_reply(const String &p_path) {
 	if (!g_variant_is_object_path(path.get_data())) {
 		return;
 	}
+	// A portal that is not running holds nothing to close; never start one.
 	g_dbus_connection_call(connection, PORTAL_BUS_NAME, path.get_data(), IFACE_REQUEST, "Close", nullptr,
-			nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+			nullptr, G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, nullptr, nullptr, nullptr);
 }
 
 void XdgPortalNative::send_abandon_close(const String &p_handle) {
@@ -1589,8 +1629,10 @@ void XdgPortalNative::send_abandon_close(const String &p_handle) {
 	auto payload = std::make_unique<RequestCallContext>();
 	payload->owner = this;
 	payload->handle = p_handle;
+	// Sent while the name may be unowned, after a portal change: never start
+	// a portal just to close what it cannot be holding.
 	g_dbus_connection_call(connection, PORTAL_BUS_NAME, path.utf8().get_data(), IFACE_REQUEST, "Close",
-			nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, SYNC_CALL_TIMEOUT_MS, cancellable,
+			nullptr, nullptr, G_DBUS_CALL_FLAGS_NO_AUTO_START, SYNC_CALL_TIMEOUT_MS, cancellable,
 			&XdgPortalNative::on_abandon_close_finished, payload.release());
 }
 

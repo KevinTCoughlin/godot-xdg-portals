@@ -10,6 +10,26 @@ Before 1.0 the public API may change in a minor release.
 
 ### Fixed
 
+- **An inhibit sent across a portal restart is no longer left held.** When
+  the portal name changed owner, every unanswered request was reported as
+  `OTHER` and forgotten. A call can reach the new instance instead: one sent
+  just before the client saw the change, or one the session bus held while
+  it started the portal again. That instance granted it, the Response matched
+  nothing, and the session stayed inhibited until the game exited, with no
+  handle left to close. Such requests are still reported lost, but now stay
+  routed: they are closed on the new owner, and a late grant is released.
+  Found by a soak against a fake portal that restarts mid-session.
+  Closes for requests the client gave up on no longer start a portal that is
+  not running.
+- **A `RegisterGame` that timed out is released.** The portal may register
+  the pid after the 2 s timeout, for instance once `gamemoded` has started.
+  `request_game_mode()` returned `false` and recorded nothing, so
+  `release_game_mode()` made no call and GameMode stayed on until the game
+  exited; asking again was refused as a duplicate. The native backend now
+  reports an unanswered call as `GAME_MODE_UNANSWERED` (`-2`), and the facade
+  unregisters such a pid on release or exit, or takes the hold over when a
+  later request is refused as a duplicate and `QueryStatus` says it is
+  registered.
 - **`close_request()` on an inhibit the portal has not answered yet no longer
   leaves it held.** xdg-desktop-portal handles `Inhibit` in a thread and
   exports the Request object only then, so a Close sent in the frame
@@ -36,6 +56,10 @@ Before 1.0 the public API may change in a minor release.
 
 ### Added
 
+- Native smoke mode `activation`: the bus starts a new fake portal for an
+  `Inhibit` sent while the name is unowned. Every smoke pass now runs on a bus
+  that can start nothing else, so a portal installed on the machine is never
+  started. `slow-reply` also holds `RegisterGame` (`--slow-gamemode-reply`).
 - `scripts/run_fuzz.sh` and `tests/fuzz/`: libFuzzer targets for the
   GVariant converter on untrusted serialized values, and for D-Bus messages
   off the wire through the signal handlers' parsing, with ASan and UBSan.
