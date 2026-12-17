@@ -182,6 +182,10 @@ var _game_mode_pids: Dictionary = {}
 ## dropped when it went away. They are registered again when a daemon is back
 ## and the portal can be reached, unless they are released first.
 var _game_mode_lost_pids: Dictionary = {}
+## Pids whose [code]RegisterGame[/code] got no answer in time. The portal may
+## have registered them anyway, for instance once gamemoded had started, so
+## [method release_game_mode] still unregisters them.
+var _game_mode_unanswered_pids: Dictionary = {}
 ## False after the backend reports [code]gamemoded[/code] gone, until it reports
 ## a new instance. Lost holds wait for that instance: registering them earlier
 ## would fail, or start a daemon the user stopped. Backends that never emit
@@ -377,6 +381,11 @@ func query_game_mode(pid: int = 0) -> GameModeStatus:
 ## [code]gamemoded[/code] restarts while a hold is taken, the facade registers
 ## the pid again with the new instance, when the backend can see the daemon
 ## (see [signal DesktopServicesBackend.game_mode_daemon_presence_changed]).
+##
+## A call the portal did not answer in time returns [code]false[/code], but it
+## may still register the pid. [method release_game_mode] then unregisters it,
+## and a later request that the portal refuses as a duplicate takes the hold
+## over when [method query_game_mode] reports the pid registered.
 func request_game_mode(pid: int = 0) -> bool:
 	if not has_capability(Capability.GAME_MODE):
 		return false
@@ -386,8 +395,16 @@ func request_game_mode(pid: int = 0) -> bool:
 	# A hold gamemoded dropped is asked for now, not when the daemon returns.
 	# The outcome of this call decides it either way.
 	_game_mode_lost_pids.erase(resolved)
-	if _backend.game_mode_register(resolved) != 0:
+	var result: int = _backend.game_mode_register(resolved)
+	if result == DesktopServicesBackend.GAME_MODE_UNANSWERED:
+		_game_mode_unanswered_pids[resolved] = true
 		return false
+	var unanswered: bool = _game_mode_unanswered_pids.has(resolved)
+	_game_mode_unanswered_pids.erase(resolved)
+	if result != 0:
+		# Refused as a duplicate of the late registration: that one is ours.
+		if not unanswered or query_game_mode(resolved) != GameModeStatus.REGISTERED:
+			return false
 	_game_mode_pids[resolved] = true
 	return true
 
@@ -397,6 +414,8 @@ func request_game_mode(pid: int = 0) -> bool:
 ## Returns [code]false[/code] without calling [code]UnregisterGame[/code] when
 ## this facade holds nothing for [param pid]. That includes a request the
 ## portal rejected, so a release cannot drop a registration another client made.
+## A request the portal never answered is the exception: it is unregistered,
+## because the portal may have made it after the call timed out.
 ##
 ## A hold that [code]gamemoded[/code] already dropped by exiting is released
 ## locally, without a bus call, so it is not registered again when the daemon
@@ -408,6 +427,9 @@ func release_game_mode(pid: int = 0) -> bool:
 		return true
 	if not has_capability(Capability.GAME_MODE):
 		return false
+	if _game_mode_unanswered_pids.has(resolved):
+		_game_mode_unanswered_pids.erase(resolved)
+		return _backend.game_mode_unregister(resolved) == 0
 	if not _game_mode_pids.has(resolved):
 		return false
 	if _backend.game_mode_unregister(resolved) != 0:
@@ -696,9 +718,10 @@ func _create_default_backend() -> DesktopServicesBackend:
 ## the pid when this process exits.
 func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 	if _portal_name_owned:
-		for pid: int in _game_mode_pids.keys():
+		for pid: int in _game_mode_pids.keys() + _game_mode_unanswered_pids.keys():
 			backend.game_mode_unregister(pid)
 	_game_mode_pids.clear()
+	_game_mode_unanswered_pids.clear()
 	# gamemoded already dropped these; there is nothing to unregister.
 	_game_mode_lost_pids.clear()
 
@@ -841,6 +864,8 @@ func _on_game_mode_daemon_presence_changed(available: bool) -> void:
 	for pid: int in _game_mode_pids.keys():
 		_game_mode_lost_pids[pid] = true
 	_game_mode_pids.clear()
+	# A late registration, if there was one, went with the daemon.
+	_game_mode_unanswered_pids.clear()
 
 
 func _resolve_pid(pid: int) -> int:

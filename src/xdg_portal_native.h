@@ -54,7 +54,10 @@ namespace xdg_portals {
 // interactive request misses its deadline, or the portal goes away first.
 // Giving up on a request closes its Request object and stops tracking it once
 // the portal confirms the close. A late success that still arrives is closed,
-// not reported, so OTHER never leaves anything held. An Inhibit that had
+// not reported, so OTHER never leaves anything held. A request still
+// unanswered when the portal name changes owner is completed with OTHER the
+// same way, and closed on the new owner: its call may have reached that
+// instance instead of the old one. An Inhibit that had
 // already succeeded is completed again the same way if that portal instance
 // exits. The frontend Request dies with it, so the addon first closes the
 // backend Request at the same path: that Close is what releases the session
@@ -79,7 +82,9 @@ public:
 
 	// --- org.freedesktop.portal.GameMode -------------------------------------
 	// Each returns the portal's own code. For QueryStatus: 0 inactive, 1 active,
-	// 2 active and registered by `p_pid`, -1 failed or unknown.
+	// 2 active and registered by `p_pid`, -1 failed or unknown. RegisterGame
+	// returns GAME_MODE_UNANSWERED when the portal did not answer in time: it
+	// may still register the pid, so the caller must not assume it did not.
 	int game_mode_query_status(int p_pid);
 	int game_mode_register(int p_pid);
 	int game_mode_unregister(int p_pid);
@@ -145,6 +150,13 @@ private:
 		// request stays routed: whatever a late success grants is released,
 		// never reported.
 		bool abandoned = false;
+		// A portal name change completed it locally while it was unanswered.
+		// The call may still have reached the instance that owns the name
+		// now: one sent before this client saw the change, or one the bus
+		// held while it started the portal. It stays routed, abandoned, so
+		// whatever that instance grants is released, and the backend
+		// inhibitor it may name is released only once.
+		bool lost = false;
 		// Monotonic time (g_get_monotonic_time) at which an unanswered
 		// non-interactive request is given up. 0 for an interactive request,
 		// which waits on the user for as long as the user takes.
@@ -240,9 +252,10 @@ private:
 	void run_on_worker(std::function<void()> p_work);
 
 	// Synchronous, bounded call against the portal object. Returns nullptr and
-	// emits `portal_error` on failure.
+	// emits `portal_error` on failure. `r_unanswered`, when given, is set when
+	// the failure was no reply in time: the portal may still act on the call.
 	GVariant *call_portal_sync(const char *p_interface, const char *p_method, GVariant *p_params,
-			const GVariantType *p_reply_type, const char *p_context);
+			const GVariantType *p_reply_type, const char *p_context, bool *r_unanswered = nullptr);
 	// Reads several properties in parallel, bounded by one SYNC_CALL_TIMEOUT_MS
 	// for the lot. Each result is the unboxed value, owned by the caller, or
 	// nullptr. `r_definitive` says, per property, whether the answer may be
@@ -312,7 +325,9 @@ private:
 	// completes every unanswered request with RESPONSE_OTHER, and every Inhibit
 	// that had already succeeded as well. Before those signals, each Inhibit
 	// path is closed on the portal backends that outlive the frontend, so the
-	// session inhibitor is released when that Close can be delivered.
+	// session inhibitor is released when that Close can be delivered. The
+	// unanswered requests are not forgotten: they are given up on, and closed
+	// on the new owner when `p_available`, in case their call reached it.
 	void fail_pending_requests(const PortalLossReasons &p_reasons, bool p_available);
 	// Closes each path on every running backend under IMPL_DESKTOP_BUS_NAME.
 	// Returns the paths a backend may still be holding. Worker only.

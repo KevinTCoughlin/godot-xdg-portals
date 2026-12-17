@@ -31,7 +31,9 @@ session bus via `dbus-run-session`, and runs `tests/native/native_smoke.gd`
 against the **real** `XdgPortalNative` extension.
 
 The test runs once per fake-portal mode, each on its own bus (`--mode NAME`
-runs only that one):
+runs only that one). The bus can start nothing but the fake portal, and only
+in the `activation` pass, so a portal installed on the machine is never
+started when a pass leaves the name unowned:
 
 | Mode | The fake portal… | What must hold |
 | --- | --- | --- |
@@ -39,9 +41,10 @@ runs only that one):
 | `immediate` | sends `Response` the instant the method returns, and has GameMode active for another process. | Everything below; no `Response` is lost to a late subscription. |
 | `slow-start` | stalls 2.5 s on its first property read, past the client's timeout. | `power_saver_changed` still arrives, and capabilities are discovered. |
 | `restart` | exits after answering `OpenURI` without sending its `Response`, and is started again. | The pending request completes with `OTHER`, and an inhibition granted before the exit completes again with `OTHER`, both after `capabilities_changed`. Capabilities are refreshed against the new instance; signals and requests work there. |
+| `activation` | exits after answering `OpenURI`, and is started again by the bus when the client sends `Inhibit` to the unowned name. | The client reports that `Inhibit` lost (`OTHER`) when the new owner appears, and closes it there: the new instance received the call and granted it, and nothing is left held. |
 | `gamemode-restart` | also owns `com.feralinteractive.GameMode`, and after the first `RegisterGame` gives the name up, forgets every pid, and takes it again. | The facade sees the daemon go and come back, and registers its hold with the new instance: `query_game_mode()` says `registered`, and the release reaches it. |
 | `stale-read` | emits power-saver enabled, then answers every `Get` with disabled. | The cached state stays enabled. The reply must not overwrite the signal. |
-| `slow-reply` | holds its `Inhibit` reply past the client's 2 s timeout, exporting the Request object only then, and grants the inhibition. | The request completes once, with `OTHER`. The client's first `Close` fails, and it closes the request once the late grant arrives: no inhibition is left held. |
+| `slow-reply` | holds its `Inhibit` and `RegisterGame` replies past the client's 2 s timeout, exporting the Request object only then, and grants both. | The request completes once, with `OTHER`. The client's first `Close` fails, and it closes the request once the late grant arrives: no inhibition is left held. `request_game_mode()` returns `false`, and `release_game_mode()` still unregisters the late registration. |
 | `never-answer` | answers `Inhibit`, `CreateMonitor` and `OpenURI` with a handle and never sends a `Response`. One `Inhibit` is exported and granted only after the deadline; another gets a `Response` after its `Close` was accepted. | Each `Inhibit` and the monitor complete once, with `OTHER`, at `REQUEST_DEADLINE_MS`, and their Request objects are closed. `OpenURI` is not timed out. The late grant is released and the stray `Response` ignored: no inhibition is left held. |
 | `orphan-inhibit` | also owns a backend name and keeps a granted inhibition when the frontend name is dropped and taken again. A second backend name has no objects. | The inhibition completes with `OTHER` after `capabilities_changed`, the backend holds nothing afterwards, and a new `inhibit()` holds exactly one. | 
 | `wedged-bus` | is joined by a socket that accepts connections and never answers, which the extension is pointed at. | Connecting gives up within `CONNECT_TIMEOUT_MS` and says why. |

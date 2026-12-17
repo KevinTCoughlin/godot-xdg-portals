@@ -89,6 +89,8 @@ func _initialize() -> void:
 			await _check_slow_start()
 		"restart":
 			await _check_restart()
+		"activation":
+			await _check_activation()
 		"gamemode-restart":
 			await _check_game_mode_daemon_restart()
 		"stale-read":
@@ -692,6 +694,19 @@ func _check_slow_reply() -> void:
 	_portal.request_completed.disconnect(record)
 	_portal.notification_action_invoked.disconnect(record_close)
 
+	# RegisterGame is held the same way, and registers the pid after the call
+	# timed out. The release must still reach it, or GameMode stays on.
+	_expect(not _portal.request_game_mode(), "an unanswered RegisterGame is not a hold")
+	await create_timer(1.0).timeout
+	_expect(
+		_portal.query_game_mode() == _portal.GameModeStatus.REGISTERED, "the late call registered"
+	)
+	_expect(_portal.release_game_mode(), "release unregisters the late registration")
+	_expect(
+		_portal.query_game_mode() == _portal.GameModeStatus.NOT_REGISTERED,
+		"and nothing is left registered, got %s" % _portal.query_game_mode()
+	)
+
 
 ## The fixture never sends a Response. Inhibit and CreateMonitor show no UI,
 ## so each completes as OTHER at REQUEST_DEADLINE_MS and its Request object is
@@ -837,6 +852,37 @@ func _check_orphan_inhibit() -> void:
 
 	_portal.capabilities_changed.disconnect(record_caps)
 	_portal.portal_error.disconnect(record_error)
+
+
+## The portal exits. An Inhibit sent while its name is unowned is held by the
+## bus, which starts a new instance and delivers it there. The client sees that
+## owner as a replacement and reports the request lost; what the new instance
+## grants must be closed, or the session stays inhibited with no handle left.
+## Sent through the backend: the facade refuses once it has seen the loss, but
+## a game calling in the same frame, before that signal, sends it just as well.
+func _check_activation() -> void:
+	var lost: Array = []
+	var record := func(handle: String, response: int, _r: Dictionary) -> void:
+		lost.append([handle, response])
+	_backend.request_completed.connect(record)
+	_expect(_portal.open_uri("https://godotengine.org") != "", "open_uri should start")
+	var present: bool = await _backend.portal_presence_changed
+	_expect(not present, "the portal name is reported lost")
+	var handle: String = _backend.inhibit(_portal.InhibitFlags.IDLE, "Sent while unowned", "")
+	_expect(handle != "", "inhibit is sent to the unowned name")
+	present = await _backend.portal_presence_changed
+	_expect(present, "the bus started a new instance for it")
+	var deadline := Time.get_ticks_msec() + 3000
+	while lost.size() < 2 and Time.get_ticks_msec() < deadline:
+		await create_timer(0.1).timeout
+	await create_timer(0.5).timeout
+	_expect(
+		lost.has([handle, _portal.Response.OTHER]) and lost.size() == 2,
+		"the inhibit is reported lost once, with the OpenURI, got %s" % [lost]
+	)
+	var held: int = await _held_inhibitions()
+	_expect(held == 0, "and the new instance holds nothing, got %d" % held)
+	_backend.request_completed.disconnect(record)
 
 
 ## How many inhibitions the fixture has granted and not seen closed.

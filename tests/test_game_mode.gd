@@ -214,3 +214,54 @@ func test_leaving_the_tree_releases_held_game_mode() -> void:
 	assert_eq(releases.size(), 1, "an autoload leaving the tree releases GameMode")
 	if releases.size() == 1:
 		assert_eq(releases[0]["args"][0], 4242, "for the pid that was registered")
+
+
+func test_unanswered_request_is_released_anyway() -> void:
+	# The portal did not answer in time; it may have registered the pid after.
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(77), "an unanswered call is not a hold yet")
+	mock.next_game_mode_result = 0
+	mock.clear_calls()
+	assert_true(portal.release_game_mode(77), "the late registration is released")
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(77), "and only once")
+	assert_eq(mock.calls.size(), 0)
+
+
+func test_duplicate_after_an_unanswered_request_takes_the_hold() -> void:
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(77))
+	# The late call went through: the portal refuses a second one.
+	mock.next_game_mode_result = -1
+	mock.next_game_mode_status = Facade.GameModeStatus.REGISTERED
+	assert_true(portal.request_game_mode(77), "the late registration is this facade's hold")
+	mock.next_game_mode_result = 0
+	assert_true(portal.release_game_mode(77))
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+
+
+func test_duplicate_without_an_unanswered_request_is_still_refused() -> void:
+	mock.next_game_mode_result = -1
+	mock.next_game_mode_status = Facade.GameModeStatus.REGISTERED
+	assert_false(portal.request_game_mode(77), "another client's registration is not ours")
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(77))
+	assert_eq(mock.calls.size(), 0, "so it is never unregistered")
+
+
+func test_unanswered_request_is_released_on_exit() -> void:
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(78))
+	mock.next_game_mode_result = 0
+	portal._exit_tree()
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1, "the late registration goes too")
+
+
+func test_daemon_exit_forgets_an_unanswered_request() -> void:
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(79))
+	mock.emit_game_mode_daemon_presence(false)
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(79), "gamemoded dropped it with everything else")
+	assert_eq(mock.calls.size(), 0)

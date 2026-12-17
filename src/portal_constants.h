@@ -69,6 +69,12 @@ inline constexpr unsigned int CONNECT_TIMEOUT_MS = 5000;
 // report back before abandoning it.
 inline constexpr unsigned int CONNECT_CANCEL_GRACE_MS = 250;
 
+// What game_mode_register() returns when RegisterGame got no reply within
+// SYNC_CALL_TIMEOUT_MS. Not a portal code: the portal answers 0 or -1. The
+// call may still go through, as when the portal is waiting on gamemoded to
+// start, so the registration is unknown, not refused.
+inline constexpr int GAME_MODE_UNANSWERED = -2;
+
 // Every org.freedesktop.portal.Session object lives under this prefix.
 inline constexpr const char *PORTAL_SESSION_PATH_PREFIX = "/org/freedesktop/portal/desktop/session/";
 
