@@ -96,8 +96,8 @@ is released with the handle on the host. Inside a Flatpak the backend name is
 not visible and the inhibitor may still outlive the handle and the game; on
 GNOME, restarting `xdg-desktop-portal-gtk` or logging out clears it
 ([#53](https://github.com/KevinTCoughlin/godot-xdg-portals/issues/53); the
-host release is not yet checked on a desktop, and KDE and wlroots not at
-all); signal subscriptions follow
+host release was checked on GNOME on 2026-12-17, and on KDE and wlroots not
+at all); signal subscriptions follow
 the new instance; the power-saver state is re-read; and the facade refreshes
 capabilities when the new instance appears, and drops them while the name is
 unowned so calls do not block on it. `refresh_capabilities()` still

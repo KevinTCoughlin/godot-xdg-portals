@@ -111,11 +111,59 @@ WSLg exposes display variables, but it does not supply the desktop session and
 portal backends required by the checklist. A private D-Bus session with the fake
 portal exercises tier 2 only. No real-desktop result is inferred from that run.
 
+## 2026-12-17 — row 15 again on GNOME: 0.4.0, 0.5.0 and `main` at `7122639`
+
+Row 15 only, to find out which side holds the inhibitor in #53 and whether
+the release added in 0.5.0 works on a real desktop.
+
+| Environment | Evidence | Result |
+| --- | --- | --- |
+| Fedora Linux 46 (Rawhide) Workstation, GNOME Shell 51.2, Wayland, x86-64 laptop | `XDG_CURRENT_DESKTOP=GNOME`; xdg-desktop-portal 1.22.1, xdg-desktop-portal-gnome 51.0, xdg-desktop-portal-gtk 1.15.3; dbus-broker | Real desktop session, idle, nobody at the screen |
+| Godot | 4.8-stable (official), headless | — |
+| Addon | The released 0.4.0 and 0.5.0 `linux-x86_64` zips (checksums verified), and an editor library built from `main` at `7122639` | — |
+| Method | A headless script on the `DesktopServices` autoload against the real session portal. Inhibitors read with `org.gnome.SessionManager.GetInhibitors` and each one's `GetReason`, so the two below can be told apart. | — |
+
+Each pass takes one inhibition (idle + suspend, reason "held") and waits for
+`success`. It then runs `systemctl --user stop xdg-desktop-portal` and, in the
+same frame, calls `inhibit()` again (idle, reason "across"). The bus starts
+the portal again to deliver that call. Both handles complete with `other` in
+every version. What differs is what the session still holds:
+
+| Step | 0.4.0 | 0.5.0 | `main` |
+| --- | --- | --- | --- |
+| "held" granted | held | held | held |
+| 4 s after the portal went away | held, across | across | none |
+| 16 s after (past the 10 s request deadline) | held, across | across | none |
+| After the game quit | **held** | none | none |
+
+- **"held" is #53.** `xdg-desktop-portal-gtk` keeps the session inhibitor when
+  the frontend that asked for it exits, and with 0.4.0 it outlived the game.
+  It was then released by hand with
+  `gdbus call --session --dest org.freedesktop.impl.portal.desktop.gtk --object-path <the old handle> --method org.freedesktop.impl.portal.Request.Close`.
+  The same call to `org.freedesktop.impl.portal.desktop.gnome` answered
+  "Object does not exist", so the GTK backend is the holder. 0.5.0 makes that
+  call itself and the inhibitor was gone when `other` arrived. The backend
+  still has the bug; the addon works around it outside a sandbox.
+- **"across" is the leak fixed after 0.5.0** (found against the fake portal).
+  The call reached the new portal instance, which granted it after the addon
+  had reported it `other` and forgotten it. No handle could close it, and it
+  stayed until the game quit. On `main` it is released.
+
+A last pass on `main` followed the row as written:
+`systemctl --user restart xdg-desktop-portal` with "held" granted. The handle
+completed with `other` about 40 ms later and the inhibitor list was already
+empty. Capabilities were back about 50 ms after that. A new `inhibit()` then
+held exactly one inhibitor, and `close_request()` on it left none, also after
+the game quit. `xdg-desktop-portal-gtk` kept the same pid throughout. GameMode,
+power-saver changes and a request pending in a chooser were not part of this
+run. Inside a Flatpak the backend name is hidden, so the 0.4.0 column is what
+to expect there; that was not run again.
+
 ## Release matrix to complete
 
 | Environment | Checks | Status | Tester / date / evidence |
 | --- | --- | --- | --- |
-| GNOME Linux | 1–12, 14–16 | Partial: 1, 2, 3, 6, 9, 14, 16 passed; 15 passed for the addon, with #53 open; 4, 5, 7, 10, 11, 12 partly; 8 not run | Claude Code (headless) / 2026-11-28 / above |
+| GNOME Linux | 1–12, 14–16 | Partial: 1, 2, 3, 6, 9, 14, 16 passed; 15 passed for the addon, and the session inhibitor is released since 0.5.0 (rerun 2026-12-17); 4, 5, 7, 10, 11, 12 partly; 8 not run | Claude Code (headless) / 2026-11-28 and 2026-12-17 / above |
 | KDE Plasma Linux | 1–12, 14–16 | Not run | — |
 | wlroots compositor Linux | 1–12, 14–16 | Not run | — |
 | Flatpak on a real desktop | 13 | Partial (GNOME only): 1, 3, 6, 9, 14 passed; 4, 5, 7, 10, 11, 12 partly; 2 failed in the portal (flatpak/xdg-desktop-portal#2169, not the addon); 8 not run | Claude Code (headless) / 2026-11-28 / above |

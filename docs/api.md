@@ -183,8 +183,11 @@ How far this is verified:
 - **GNOME (`xdg-desktop-portal-gtk` 1.15.3).** The leak was seen on hardware
   (#53). The release is checked against the fake portal in CI, and the
   backend source shows that its Close handler takes the call from any peer
-  and calls `Uninhibit`. The release has not yet been run on a desktop
-  (row 15 of [native-testing.md](native-testing.md)).
+  and calls `Uninhibit`. The release was then run on a desktop on 2026-12-17
+  (GNOME Shell 51.2, row 15 of [native-testing.md](native-testing.md)):
+  with 0.4.0 the inhibitor stayed after the portal restart and after the game
+  quit; with 0.5.0 it was gone by the time `OTHER` arrived. The table is in
+  [desktop-test-results.md](desktop-test-results.md).
 - **KDE (`xdg-desktop-portal-kde`).** From its source, it has the same gap:
   it releases the inhibition only when the Request is closed. The same
   backend Close should release it. Not run on a desktop.
