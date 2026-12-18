@@ -139,5 +139,10 @@ the leak remains.
 - Neither xdg-desktop-portal-gtk nor xdg-desktop-portal states an
   AI-contribution policy. Decide whether to keep the commit's
   `Co-Authored-By` and `Claude-Session` trailers.
+- The report was reproduced again on 2026-12-17 (GNOME Shell 51.2, same
+  portal and backend versions): the inhibitor stayed after the frontend
+  stopped and after the client exited, the backend `Close` described above
+  released it, and the same call to `org.freedesktop.impl.portal.desktop.gnome`
+  found no object. Results in `docs/desktop-test-results.md`.
 - After filing, link the upstream issue or PR from #53, and from the
   workaround text in `docs/api.md`.

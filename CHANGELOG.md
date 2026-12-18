@@ -18,7 +18,8 @@ Before 1.0 the public API may change in a minor release.
   nothing, and the session stayed inhibited until the game exited, with no
   handle left to close. Such requests are still reported lost, but now stay
   routed: they are closed on the new owner, and a late grant is released.
-  Found by a soak against a fake portal that restarts mid-session.
+  Found by a soak against a fake portal that restarts mid-session, and
+  confirmed on GNOME: 0.5.0 left that inhibitor held until the game quit.
   Closes for requests the client gave up on no longer start a portal that is
   not running.
 - **A `RegisterGame` that timed out is released.** The portal may register
@@ -87,6 +88,11 @@ Before 1.0 the public API may change in a minor release.
   on a desktop, and KDE and wlroots not at all (#53). Row 15 of the desktop
   checklist now says how to check the inhibitor is gone. A draft upstream
   report for `xdg-desktop-portal-gtk` is in `docs/upstream/`.
+- Row 15 of the desktop checklist was run again on GNOME with 0.4.0, 0.5.0
+  and `main`. The release added in 0.5.0 works on a real desktop: the
+  inhibitor `xdg-desktop-portal-gtk` would keep is gone when the handle
+  completes with `OTHER` (#53). The docs no longer call it unverified, and
+  `docs/desktop-test-results.md` has the table.
 
 ## [0.5.0] — 2026-12-11
 
