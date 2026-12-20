@@ -738,9 +738,7 @@ func _retake_lost_game_mode() -> void:
 	var lost: Array = _game_mode_lost_pids.keys()
 	_game_mode_lost_pids.clear()
 	for pid: int in lost:
-		if _backend.game_mode_register(pid) == 0:
-			_game_mode_pids[pid] = true
-		else:
+		if not request_game_mode(pid):
 			portal_error.emit(
 				"GameMode.RegisterGame",
 				"Could not register pid %d with GameMode again after gamemoded restarted." % pid
