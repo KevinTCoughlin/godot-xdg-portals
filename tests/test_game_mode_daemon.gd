@@ -104,3 +104,13 @@ func test_portal_restart_while_the_daemon_is_gone_waits_for_the_daemon() -> void
 	assert_eq(registrations.size(), 1, "the hold goes to the daemon once it is back")
 	if registrations.size() == 1:
 		assert_eq(registrations[0]["args"][0], 4242, "for the pid that was held")
+
+
+func test_unanswered_registration_after_daemon_restart_is_released() -> void:
+	assert_true(portal.request_game_mode(4242))
+	mock.emit_game_mode_daemon_presence(false)
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	mock.emit_game_mode_daemon_presence(true)
+	mock.next_game_mode_result = 0
+	assert_true(portal.release_game_mode(4242))
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
