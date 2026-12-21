@@ -248,6 +248,27 @@ func test_replacement_without_a_gap_restarts_the_monitor() -> void:
 	mock.emit_portal_presence(true)
 	assert_eq(changes, [[true], [false]], "the old instance's session is reported gone")
 	assert_eq(mock.calls_to("create_inhibit_monitor").size(), 2)
+	mock.complete_request(
+		_last_handle(), Facade.Response.SUCCESS, {"session_handle": SESSION + "_2"}
+	)
+
+	# On the next replacement, a game starts monitoring from its signal handler.
+	var restarted_requests: Array[String] = []
+	var handler := func(active: bool) -> void:
+		if not active:
+			assert_true(portal.start_session_monitor("wayland:replacement"))
+			restarted_requests.append(_last_handle())
+	portal.session_monitor_changed.connect(handler)
+	mock.emit_portal_presence(true)
+	portal.session_monitor_changed.disconnect(handler)
+
+	var calls := mock.calls_to("create_inhibit_monitor")
+	assert_eq(calls.size(), 3, "the handler already started the replacement monitor")
+	assert_eq(calls[2]["args"][0], "wayland:replacement")
+	mock.complete_request(
+		restarted_requests[0], Facade.Response.SUCCESS, {"session_handle": SESSION + "_3"}
+	)
+	assert_true(portal.is_session_monitor_active(), "the handler's request is still tracked")
 
 
 func test_a_pending_request_lost_to_a_restart_is_asked_again() -> void:

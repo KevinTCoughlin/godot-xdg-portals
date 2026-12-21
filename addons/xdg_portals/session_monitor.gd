@@ -163,7 +163,8 @@ func handle_portal_lost() -> void:
 func handle_portal_appeared(can_monitor: bool) -> void:
 	_abandon_request()
 	_end()
-	if _wanted and can_monitor:
+	# The inactive notification can let a handler start the replacement itself.
+	if _wanted and can_monitor and not is_active() and _request.is_empty():
 		_create()
 
 
