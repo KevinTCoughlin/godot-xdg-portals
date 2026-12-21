@@ -67,8 +67,8 @@ sums_url="https://github.com/${REPO}/releases/download/${RELEASE}/SHA512-SUMS.tx
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
-curl --fail --location --silent --show-error --output "$workdir/godot.zip" "$url"
-curl --fail --location --silent --show-error --output "$workdir/SHA512-SUMS.txt" "$sums_url"
+curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --output "$workdir/godot.zip" "$url"
+curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --output "$workdir/SHA512-SUMS.txt" "$sums_url"
 
 # Godot publishes sha512sum output: 128 hex digits, two spaces, the asset name.
 # Binary mode prefixes the name with "*".

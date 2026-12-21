@@ -120,6 +120,8 @@ package_asset_store() {
 	fi
 	name="${name}-asset-store"
 	stage="$(mktemp -d)"
+	_CLEANUP_TMPDIR="$stage"
+	trap 'rm -rf "${_CLEANUP_TMPDIR:-}"' EXIT
 	mkdir -p "${stage}/addons"
 	cp -a "$REPO_ROOT/addons/xdg_portals" "${stage}/addons/"
 	plugin="${stage}/addons/xdg_portals"
@@ -135,6 +137,8 @@ package_asset_store() {
 	mkdir -p "$output_dir"
 	write_deterministic_zip "$stage" "$dest" "$epoch"
 	rm -rf "$stage"
+	_CLEANUP_TMPDIR=""
+	trap - EXIT
 	(
 		cd "$output_dir"
 		sha256sum "${name}.zip" > "${name}.zip.sha256"
@@ -156,6 +160,8 @@ package_linux() {
 	fi
 	name="${name}-linux-${arch}"
 	stage="$(mktemp -d)"
+	_CLEANUP_TMPDIR="$stage"
+	trap 'rm -rf "${_CLEANUP_TMPDIR:-}"' EXIT
 	root="${stage}/${name}"
 	mkdir -p "${root}/addons"
 	cp -a "$REPO_ROOT/addons/xdg_portals" "${root}/addons/"
@@ -181,6 +187,8 @@ package_linux() {
 	mkdir -p "$output_dir"
 	write_deterministic_zip "$stage" "$dest" "$epoch"
 	rm -rf "$stage"
+	_CLEANUP_TMPDIR=""
+	trap - EXIT
 	(
 		cd "$output_dir"
 		sha256sum "${name}.zip" > "${name}.zip.sha256"
@@ -192,6 +200,8 @@ package_linux() {
 self_test() {
 	local work first second third epoch
 	work="$(mktemp -d)"
+	_CLEANUP_TMPDIR="$work"
+	trap 'rm -rf "${_CLEANUP_TMPDIR:-}"' EXIT
 	mkdir -p "${work}/tree/bin" "${work}/out"
 	printf 'hello\n' > "${work}/tree/bin/readme.txt"
 	printf 'ignore\n' > "${work}/tree/bin/.gdignore"
@@ -227,6 +237,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
             raise SystemExit(f"{info.filename} mode is {oct(mode)}")
 PY
 	rm -rf "$work"
+	_CLEANUP_TMPDIR=""
+	trap - EXIT
 	echo "package_addon self-test ok"
 }
 
