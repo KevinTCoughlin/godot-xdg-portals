@@ -65,6 +65,28 @@ func test_rejected_retake_is_dropped_and_reported() -> void:
 	assert_eq(mock.calls.size(), 0)
 
 
+func test_a_retake_error_handler_can_release_a_pid_still_waiting() -> void:
+	assert_true(portal.request_game_mode(4242))
+	assert_true(portal.request_game_mode(4343))
+	mock.emit_game_mode_daemon_presence(false)
+	mock.clear_calls()
+	mock.next_game_mode_result = -1
+	var releases: Array[bool] = []
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			releases.append(portal.release_game_mode(4343)),
+		CONNECT_ONE_SHOT
+	)
+
+	mock.emit_game_mode_daemon_presence(true)
+
+	assert_eq(releases, [true], "the error handler can cancel the remaining retake")
+	var registrations := mock.calls_to("game_mode_register")
+	assert_eq(registrations.size(), 1, "the released pid must not go back on the bus")
+	assert_eq(registrations[0]["args"][0], 4242)
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 0, "no hold reached the daemon")
+
+
 func test_daemon_restart_during_a_portal_gap_waits_for_the_portal() -> void:
 	assert_true(portal.request_game_mode())
 	mock.clear_calls()

@@ -731,13 +731,13 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 ## pid the new daemon rejects is dropped and reported: the hold is not there,
 ## and repeating the call would not change that.
 func _retake_lost_game_mode() -> void:
-	if _game_mode_lost_pids.is_empty() or not _game_mode_daemon_present:
-		return
-	if not has_capability(Capability.GAME_MODE):
-		return
-	var lost: Array = _game_mode_lost_pids.keys()
-	_game_mode_lost_pids.clear()
-	for pid: int in lost:
+	# Keep each retry pending until it is attempted: an error handler can
+	# release a later pid or replace the backend while this loop is running.
+	for pid: int in _game_mode_lost_pids.keys():
+		if not _game_mode_daemon_present or not has_capability(Capability.GAME_MODE):
+			return
+		if not _game_mode_lost_pids.has(pid):
+			continue
 		if not request_game_mode(pid):
 			portal_error.emit(
 				"GameMode.RegisterGame",
