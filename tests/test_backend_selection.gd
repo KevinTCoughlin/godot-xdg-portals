@@ -241,18 +241,27 @@ func test_unavailable_reason_during_exit_tree_does_not_recreate_backend() -> voi
 		{"session_handle": session}
 	)
 	var reasons: Array[String] = []
+	var seen_backends: Array = []
+	var seen_names: Array[String] = []
 	portal.session_monitor_changed.connect(
 		func(active: bool) -> void:
 			if not active:
 				reasons.append(portal.get_unavailable_reason())
-				portal.refresh_capabilities(),
+				portal.refresh_capabilities()
+				seen_backends.append(portal.get_backend())
+				seen_names.append(portal.get_backend_name()),
 		CONNECT_ONE_SHOT
 	)
 	portal._exit_tree()
 	assert_eq(reasons.size(), 1, "get_unavailable_reason returns without crashing")
 	if reasons.size() == 1:
 		assert_ne(reasons[0], "", "an exiting facade still returns a non-empty reason")
+	assert_eq(seen_backends, [null], "get_backend returns null while leaving the tree")
+	assert_eq(seen_names, ["none"], "get_backend_name reports none while leaving the tree")
 	assert_null(portal._backend, "teardown queries must not recreate a default backend")
+	assert_true(
+		portal._restore_on_enter, "teardown queries must preserve _restore_on_enter for reload"
+	)
 
 
 func test_stop_closes_session_before_announcing_backend_swap() -> void:

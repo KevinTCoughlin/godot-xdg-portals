@@ -305,7 +305,7 @@ func get_backend() -> DesktopServicesBackend:
 ## Short name of the active backend: "native", "macos", "null" or "mock".
 func get_backend_name() -> String:
 	_ensure_backend()
-	return _backend.get_backend_name()
+	return _backend.get_backend_name() if _backend != null else "none"
 
 
 ## Whether portal calls can be attempted at all on this machine.
@@ -701,7 +701,7 @@ func remove_notification(id: String) -> bool:
 ## [method _ready] runs — an autoload may be reached from another autoload's
 ## [method Node._ready], and tests construct the node outside the tree.
 func _ensure_backend() -> void:
-	if _backend == null:
+	if _backend == null and not _exiting_tree:
 		_restore_on_enter = false
 		set_backend(_create_default_backend())
 
