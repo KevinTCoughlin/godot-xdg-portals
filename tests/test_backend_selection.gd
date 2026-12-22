@@ -604,3 +604,136 @@ func test_swapping_backend_during_release_game_mode_keeps_replacement_hold() -> 
 		"returning from the old unregister must not erase the replacement backend's hold"
 	)
 	assert_eq(replacement.calls_to("game_mode_unregister").size(), 1)
+
+
+class _ErroringCloseSessionMock:
+	extends DesktopServicesMockBackend
+
+	func close_session(session_handle: String) -> bool:
+		var result := super.close_session(session_handle)
+		emit_error("Session.Close", "close failed for %s" % session_handle)
+		return result
+
+
+func test_close_session_reentrancy_guards_stop_and_exit_tree() -> void:
+	var old := _ErroringCloseSessionMock.new()
+	portal.set_backend(old)
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	old.complete_request(
+		"%s1" % old.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+
+	var replacement := DesktopServicesMockBackend.new()
+	var changes := capture(portal, "session_monitor_changed")
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			portal.set_backend(replacement)
+			assert_true(portal.start_session_monitor())
+			replacement.complete_request(
+				"%s1" % replacement.next_handle_prefix,
+				DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+				{"session_handle": session + "_replacement"}
+			),
+		CONNECT_ONE_SHOT
+	)
+
+	assert_true(portal.stop_session_monitor())
+	assert_eq(portal.get_backend(), replacement)
+	assert_true(portal.is_session_monitor_active())
+	assert_eq(
+		changes,
+		[[true]],
+		"stopping the old monitor must not emit inactive after the replacement monitor activated"
+	)
+
+	for use_stop: bool in [true, false]:
+		var exiting := _ErroringCloseSessionMock.new()
+		portal.set_backend(exiting)
+		assert_true(portal.start_session_monitor())
+		exiting.complete_request(
+			"%s1" % exiting.next_handle_prefix,
+			DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+			{"session_handle": session}
+		)
+		portal.portal_error.connect(
+			func(_context: String, _message: String) -> void: portal._exit_tree(), CONNECT_ONE_SHOT
+		)
+		var restarted: Array[bool] = []
+		portal.session_monitor_changed.connect(
+			func(active: bool) -> void:
+				if not active:
+					restarted.append(portal.start_session_monitor())
+					portal.refresh_capabilities(),
+			CONNECT_ONE_SHOT
+		)
+		if use_stop:
+			portal.stop_session_monitor()
+		else:
+			portal._exit_tree()
+		assert_eq(
+			restarted,
+			[false],
+			"monitor drop after reentrant _exit_tree (stop=%s) must not start a monitor" % use_stop
+		)
+		assert_null(
+			portal._backend,
+			(
+				"monitor drop after reentrant _exit_tree (stop=%s) must not recreate a backend"
+				% use_stop
+			)
+		)
+
+
+func test_swapping_backend_during_session_closed_and_query_end_skips_stale_followups() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var old := mock
+	var replacement := DesktopServicesMockBackend.new()
+	var errors := capture(portal, "portal_error")
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				portal.set_backend(replacement),
+		CONNECT_ONE_SHOT
+	)
+	old.emit_session_closed(session)
+	assert_eq(portal.get_backend(), replacement)
+	assert_eq(
+		errors.size(), 0, "Session.Closed from the old backend must not report onto the replacement"
+	)
+
+	assert_true(portal.start_session_monitor())
+	replacement.complete_request(
+		"%s1" % replacement.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var third := DesktopServicesMockBackend.new()
+	portal.session_state_changed.connect(
+		func(_state: int) -> void:
+			portal.set_backend(third)
+			assert_true(portal.start_session_monitor())
+			third.complete_request(
+				"%s1" % third.next_handle_prefix,
+				DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+				{"session_handle": session}
+			),
+		CONNECT_ONE_SHOT
+	)
+	replacement.emit_inhibit_state(
+		session, true, DesktopServicesTestCase.FACADE_SCRIPT.SessionState.QUERY_END
+	)
+	assert_eq(portal.get_backend(), third)
+	assert_eq(
+		third.calls_to("inhibit_query_end_response").size(),
+		0,
+		"QUERY_END from the old backend must not be acknowledged on the replacement backend"
+	)
