@@ -411,3 +411,120 @@ func test_default_backend_never_crashes() -> void:
 		assert_ne(standalone.get_unavailable_reason(), "", "an unavailable backend explains itself")
 	Engine.get_main_loop().root.remove_child(standalone)
 	standalone.free()
+
+
+func test_swapping_backend_during_exit_tree_game_mode_release_keeps_replacement_state() -> void:
+	var old := _ErroringUnregisterMock.new()
+	portal.set_backend(old)
+	assert_true(portal.request_game_mode(100))
+	assert_true(portal.request_game_mode(101))
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	old.complete_request(
+		"%s1" % old.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+
+	var replacement := DesktopServicesMockBackend.new()
+	var restarted: Array[bool] = []
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			portal.set_backend(replacement)
+			assert_true(portal.request_game_mode(200))
+			restarted.append(portal.start_session_monitor("wayland:after-exit-swap")),
+		CONNECT_ONE_SHOT
+	)
+
+	portal._exit_tree()
+
+	assert_eq(portal.get_backend(), replacement, "the handler's replacement backend is kept")
+	var old_unregisters := old.calls_to("game_mode_unregister")
+	assert_eq(
+		old_unregisters.size(), 2, "each held pid is unregistered once on the outgoing backend"
+	)
+	if old_unregisters.size() == 2:
+		assert_eq(old_unregisters[0]["args"][0], 100)
+		assert_eq(old_unregisters[1]["args"][0], 101)
+	assert_eq(old.calls_to("shutdown").size(), 1)
+	assert_eq(old.calls.back()["method"], "shutdown", "no backend call happens after shutdown")
+	assert_eq(old.calls_to("close_session").size(), 1, "the old session closes on its owner")
+	assert_eq(restarted, [true], "the replacement monitor starts cleanly")
+	assert_eq(
+		replacement.calls_to("close_session").size(),
+		0,
+		"exit_tree must not drop the replacement backend's monitor"
+	)
+	var replacement_monitors := replacement.calls_to("create_inhibit_monitor")
+	assert_eq(replacement_monitors.size(), 1)
+	if replacement_monitors.size() == 1:
+		replacement.complete_request(
+			"%s1" % replacement.next_handle_prefix,
+			DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+			{"session_handle": session + "_replacement"}
+		)
+	assert_true(
+		portal.is_session_monitor_active(), "the replacement monitor stays tracked and activates"
+	)
+	assert_true(
+		portal.release_game_mode(200), "the replacement backend's GameMode hold must not be cleared"
+	)
+	var replacement_unregisters := replacement.calls_to("game_mode_unregister")
+	assert_eq(replacement_unregisters.size(), 1)
+	if replacement_unregisters.size() == 1:
+		assert_eq(replacement_unregisters[0]["args"][0], 200)
+
+
+func test_swapping_to_target_during_set_backend_game_mode_release_keeps_state() -> void:
+	var old := _ErroringUnregisterMock.new()
+	portal.set_backend(old)
+	assert_true(portal.request_game_mode(100))
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	old.complete_request(
+		"%s1" % old.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+
+	var replacement := DesktopServicesMockBackend.new()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			portal.set_backend(replacement)
+			assert_true(portal.request_game_mode(200))
+			assert_true(portal.start_session_monitor("wayland:after-swap")),
+		CONNECT_ONE_SHOT
+	)
+
+	portal.set_backend(replacement)
+
+	assert_eq(portal.get_backend(), replacement)
+	assert_eq(
+		old.calls_to("game_mode_unregister").size(),
+		1,
+		"reentrant set_backend must not unregister the same pid twice"
+	)
+	assert_eq(
+		replacement.calls_to("close_session").size(),
+		0,
+		"outer set_backend must not drop the target backend's monitor"
+	)
+	replacement.complete_request(
+		"%s1" % replacement.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session + "_target"}
+	)
+	assert_true(portal.is_session_monitor_active(), "the target backend's monitor stays active")
+	assert_true(
+		portal.release_game_mode(200), "the target backend's GameMode hold must not be cleared"
+	)
+	assert_eq(replacement.calls_to("game_mode_unregister").size(), 1)
+
+
+class _ErroringUnregisterMock:
+	extends DesktopServicesMockBackend
+
+	func game_mode_unregister(pid: int) -> int:
+		var result := super.game_mode_unregister(pid)
+		emit_error("GameMode.UnregisterGame", "unregister failed for %d" % pid)
+		return result
