@@ -342,6 +342,10 @@ func refresh_capabilities() -> void:
 
 
 func _read_capabilities() -> void:
+	if not _portal_name_owned:
+		_capabilities = {}
+		_interface_versions = {}
+		return
 	_capabilities = _backend.get_capabilities()
 	_interface_versions = {}
 	for capability: int in Capability.values():
@@ -873,11 +877,7 @@ func _on_portal_presence_changed(available: bool) -> void:
 		return
 	_portal_name_owned = available
 	_session_monitor.portal_owned = available
-	if available:
-		_read_capabilities()
-	else:
-		_capabilities = {}
-		_interface_versions = {}
+	_read_capabilities()
 	_session_monitor.handle_portal_lost()
 	if _backend != backend or _portal_name_owned != available:
 		return

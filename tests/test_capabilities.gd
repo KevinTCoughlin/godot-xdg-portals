@@ -190,3 +190,70 @@ func test_stopping_monitor_from_capabilities_changed_on_gapless_replacement_skip
 		1,
 		"a monitor stopped during capabilities_changed must not restart"
 	)
+
+
+func test_refresh_capabilities_during_portal_gap_does_not_probe_or_restore_capabilities() -> void:
+	var counting := _ProbeCountingMock.new()
+	portal.set_backend(counting)
+	counting.emit_portal_presence(false)
+	counting.clear_probes()
+	counting.clear_calls()
+
+	var emissions := capture(portal, "capabilities_changed")
+	portal.refresh_capabilities()
+
+	assert_eq(emissions.size(), 1, "refresh_capabilities still signals")
+	assert_eq(
+		counting.capability_probes,
+		0,
+		"refresh_capabilities must not probe an unowned portal bus name"
+	)
+	assert_eq(
+		counting.version_probes,
+		0,
+		"refresh_capabilities must not read interface versions from an unowned portal"
+	)
+	assert_false(
+		portal.has_capability(Facade.Capability.OPEN_URI),
+		"capabilities stay empty while the portal bus name is unowned"
+	)
+	assert_false(
+		portal.has_capability(Facade.Capability.INHIBIT),
+		"inhibit stays unavailable while the portal bus name is unowned"
+	)
+	assert_eq(
+		portal.get_interface_version(Facade.Capability.OPEN_URI),
+		-1,
+		"interface versions stay unknown while the portal bus name is unowned"
+	)
+	assert_eq(portal.open_uri("https://example.com"), "")
+	assert_eq(portal.inhibit(Facade.InhibitFlags.IDLE, "Cutscene"), "")
+	assert_false(
+		portal.start_session_monitor(), "session monitor must not start while portal_owned is false"
+	)
+	assert_eq(counting.calls.size(), 0, "no portal calls reach the bus during the gap")
+
+	counting.emit_portal_presence(true)
+	assert_true(
+		portal.has_capability(Facade.Capability.OPEN_URI),
+		"capabilities return once a portal owns the bus name again"
+	)
+	assert_eq(counting.capability_probes, 1, "the new portal owner is probed once")
+
+
+class _ProbeCountingMock:
+	extends DesktopServicesMockBackend
+	var capability_probes: int = 0
+	var version_probes: int = 0
+
+	func get_capabilities() -> Dictionary:
+		capability_probes += 1
+		return super.get_capabilities()
+
+	func get_interface_version(capability: int) -> int:
+		version_probes += 1
+		return super.get_interface_version(capability)
+
+	func clear_probes() -> void:
+		capability_probes = 0
+		version_probes = 0
