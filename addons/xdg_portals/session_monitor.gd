@@ -99,7 +99,7 @@ func stop() -> bool:
 	var closed := true
 	if not session.is_empty() and owned and owner != null:
 		closed = owner.close_session(session)
-	if was_active:
+	if was_active and not is_active():
 		active_changed.emit(false)
 	return closed if not session.is_empty() else had_monitor
 
@@ -163,10 +163,12 @@ func handle_state_changed(session: String, screensaver_active: Variant, portal_s
 func handle_session_closed(session: String) -> void:
 	if session.is_empty() or session != _session:
 		return
+	var owner := backend
 	# Closed by the portal on purpose: asking again would only be refused.
 	_wanted = false
 	_end()
-	error.emit("Session.Closed", "The portal closed the session monitor.")
+	if backend == owner:
+		error.emit("Session.Closed", "The portal closed the session monitor.")
 
 
 ## The portal bus name lost its owner. The session died with it; the monitor
@@ -231,21 +233,23 @@ func _on_created(response: int, results: Dictionary) -> void:
 					"Inhibit.CreateMonitor", "The portal could not start the session monitor."
 				)
 		return
+	var owner := backend
 	_session = session
 	active_changed.emit(true)
 	for held: Array in early:
-		if held[0] == session and _session == session:
+		if held[0] == session and _session == session and backend == owner:
 			_apply(session, held[1], held[2])
 
 
 func _apply(session: String, screensaver_active: Variant, portal_state: int) -> void:
+	var owner := backend
 	if screensaver_active != null:
 		var active := bool(screensaver_active)
 		if _screensaver == null or bool(_screensaver) != active:
 			_screensaver = active
 			screensaver_changed.emit(active)
-	# A handler above may have stopped the monitor.
-	if _session != session:
+	# A handler above may have stopped the monitor or swapped backends.
+	if _session != session or backend != owner:
 		return
 	if portal_state < STATE_RUNNING or portal_state > STATE_ENDING:
 		# Absent (0) or undocumented: no answer, not a change.
@@ -254,8 +258,13 @@ func _apply(session: String, screensaver_active: Variant, portal_state: int) -> 
 		_state = portal_state
 		session_state_changed.emit(portal_state)
 	# Every query is answered, after the handlers had their chance to inhibit,
-	# and only for the session still being monitored.
-	if portal_state == STATE_QUERY_END and _session == session and portal_owned:
+	# and only for the session still being monitored on the same backend.
+	if (
+		portal_state == STATE_QUERY_END
+		and _session == session
+		and backend == owner
+		and portal_owned
+	):
 		backend.inhibit_query_end_response(session)
 
 

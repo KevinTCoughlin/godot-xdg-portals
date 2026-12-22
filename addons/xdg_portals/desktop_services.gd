@@ -244,9 +244,7 @@ func _exit_tree() -> void:
 	_interface_versions = {}
 	_restore_on_enter = true
 	if monitor_was_active:
-		_exiting_tree = true
 		_session_monitor.announce_dropped()
-		_exiting_tree = false
 
 
 # --- Backend management -------------------------------------------------------
@@ -747,9 +745,8 @@ func _create_default_backend() -> DesktopServicesBackend:
 # gdlint: enable=max-returns
 
 
-## Releases GameMode holds on [param backend] (best effort; skipped while the
-## portal name is unowned). Drops each hold before calling out so a reentrant
-## backend swap neither unregisters twice nor clears the replacement's holds.
+## Releases GameMode holds on [param backend] (best effort; skipped while
+## unowned), dropping each hold first so a reentrant swap stays clean.
 func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 	for pid: int in _game_mode_pids.keys() + _game_mode_unanswered_pids.keys():
 		if _backend != backend or not _portal_name_owned:
@@ -779,6 +776,8 @@ func _retake_lost_game_mode() -> void:
 		if not _game_mode_lost_pids.has(pid):
 			continue
 		if not request_game_mode(pid):
+			if _backend != backend or not _game_mode_daemon_present:
+				return
 			portal_error.emit(
 				"GameMode.RegisterGame",
 				"Could not register pid %d with GameMode again after gamemoded restarted." % pid
@@ -846,7 +845,11 @@ func _on_session_monitor_error(context: String, message: String) -> void:
 
 
 func _on_session_monitor_active_changed(active: bool) -> void:
+	var was_exiting := _exiting_tree
+	if not active and _backend == null and _restore_on_enter:
+		_exiting_tree = true
 	session_monitor_changed.emit(active)
+	_exiting_tree = was_exiting
 
 
 func _on_screensaver_changed(active: bool) -> void:
