@@ -99,18 +99,32 @@ func stop() -> bool:
 	return backend.close_session(session)
 
 
-## Closes the monitor before [member backend] is replaced or shut down. The
-## next backend starts without one: like a GameMode hold, a session belongs to
-## the backend that made it.
-func drop() -> void:
+## Closes the monitor before [member backend] is replaced or shut down, without
+## emitting [signal active_changed] yet. The caller announces the drop via
+## [method announce_dropped] once the backend swap or teardown completes, so a
+## handler never sees the dying backend or leaves a dead request behind.
+## Returns whether a monitor was active.
+func drop() -> bool:
+	var owner := backend
+	var owned := portal_owned
 	var session := _session
+	var was_active := is_active()
+	backend = null
 	_wanted = false
 	_request = ""
 	_abandoned.clear()
 	_early.clear()
-	_end()
-	if not session.is_empty() and portal_owned and backend != null:
-		backend.close_session(session)
+	_session = ""
+	_screensaver = null
+	_state = STATE_UNKNOWN
+	if not session.is_empty() and owned and owner != null:
+		owner.close_session(session)
+	return was_active
+
+
+## Announces that a monitor active before [method drop] has ended.
+func announce_dropped() -> void:
+	active_changed.emit(false)
 
 
 ## Returns true when [param handle] was a monitor request, which is then not a

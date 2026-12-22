@@ -194,6 +194,9 @@ var _game_mode_daemon_present: bool = true
 ## Set when [method _exit_tree] drops the backend. [method _ready] runs only
 ## once, so a later [method _enter_tree] (plugin reload, reparent) selects again.
 var _restore_on_enter: bool = false
+## True while [method _exit_tree] is announcing teardown, so signal handlers
+## cannot lazily instantiate a fresh default backend during exit.
+var _exiting_tree: bool = false
 ## False after the portal bus name loses its owner, until a new one appears.
 ## Backends that never emit [signal DesktopServicesBackend.portal_presence_changed]
 ## leave this true. While it is false, cached capabilities are empty so calls
@@ -229,8 +232,10 @@ func _exit_tree() -> void:
 	# from that call still has somewhere to go. A handler that swaps backends
 	# mid-release keeps the replacement.
 	_release_held_game_mode(backend)
-	_session_monitor.drop()
+	var monitor_was_active := _session_monitor.drop()
 	if _backend != backend:
+		if monitor_was_active and not _session_monitor.is_active():
+			_session_monitor.announce_dropped()
 		return
 	_disconnect_backend(backend)
 	backend.shutdown()
@@ -238,6 +243,10 @@ func _exit_tree() -> void:
 	_capabilities = {}
 	_interface_versions = {}
 	_restore_on_enter = true
+	if monitor_was_active:
+		_exiting_tree = true
+		_session_monitor.announce_dropped()
+		_exiting_tree = false
 
 
 # --- Backend management -------------------------------------------------------
@@ -255,13 +264,22 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 	if backend == _backend:
 		return
 
-	if _backend != null:
+	var monitor_was_active := false
+	while _backend != null:
+		var previous := _backend
 		# A registration belongs to the backend that made it; the next one
 		# cannot release it.
-		_release_held_game_mode(_backend)
-		_session_monitor.drop()
-		_disconnect_backend(_backend)
-		_backend.shutdown()
+		_release_held_game_mode(previous)
+		monitor_was_active = _session_monitor.drop() or monitor_was_active
+		if _backend != previous:
+			if _backend == backend:
+				if monitor_was_active and not _session_monitor.is_active():
+					_session_monitor.announce_dropped()
+				return
+			continue
+		_disconnect_backend(previous)
+		previous.shutdown()
+		_backend = null
 
 	# The replacement has not reported a disappearance. Release above still
 	# saw the previous backend's flag.
@@ -272,7 +290,11 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 	_session_monitor.portal_owned = true
 	_restore_on_enter = false
 	_connect_backend(_backend)
-	refresh_capabilities()
+	_read_capabilities()
+	if monitor_was_active:
+		_session_monitor.announce_dropped()
+	if _backend == backend:
+		capabilities_changed.emit()
 
 
 ## The backend currently in use, selecting the default one if needed.
@@ -289,6 +311,8 @@ func get_backend_name() -> String:
 
 ## Whether portal calls can be attempted at all on this machine.
 func is_available() -> bool:
+	if _exiting_tree and _backend == null:
+		return false
 	# Every capability check funnels through here, so this is where the facade
 	# guarantees a backend exists even if it is used before `_ready()` runs.
 	_ensure_backend()
@@ -311,11 +335,15 @@ func get_unavailable_reason() -> String:
 ## the backend and emits [signal capabilities_changed].
 func refresh_capabilities() -> void:
 	_ensure_backend()
+	_read_capabilities()
+	capabilities_changed.emit()
+
+
+func _read_capabilities() -> void:
 	_capabilities = _backend.get_capabilities()
 	_interface_versions = {}
 	for capability: int in Capability.values():
 		_interface_versions[capability] = _backend.get_interface_version(capability)
-	capabilities_changed.emit()
 
 
 ## Maps every [enum Capability] to whether it is usable right now.
@@ -523,6 +551,8 @@ func close_request(handle: String) -> bool:
 ## Portals older than [constant SESSION_STATE_MIN_VERSION] report the screensaver
 ## only; [method get_session_state] then stays [constant SessionState.UNKNOWN].
 func start_session_monitor(parent_window: String = "") -> bool:
+	if _exiting_tree and _backend == null:
+		return false
 	_ensure_backend()
 	return _session_monitor.start(parent_window, _can_monitor_session())
 
