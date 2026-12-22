@@ -323,7 +323,7 @@ func is_available() -> bool:
 func get_unavailable_reason() -> String:
 	if is_available():
 		return ""
-	if _backend.has_method("get_unavailable_reason"):
+	if _backend != null and _backend.has_method("get_unavailable_reason"):
 		return String(_backend.call("get_unavailable_reason"))
 	return "XDG Desktop Portals are not available on this platform."
 
@@ -334,6 +334,8 @@ func get_unavailable_reason() -> String:
 ## Re-reads capabilities, and any portal interface versions behind them, from
 ## the backend and emits [signal capabilities_changed].
 func refresh_capabilities() -> void:
+	if _exiting_tree and _backend == null:
+		return
 	_ensure_backend()
 	_read_capabilities()
 	capabilities_changed.emit()
