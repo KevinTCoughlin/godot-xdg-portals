@@ -232,7 +232,7 @@ func _exit_tree() -> void:
 	# from that call still has somewhere to go. A handler that swaps backends
 	# mid-release keeps the replacement.
 	_release_held_game_mode(backend)
-	var monitor_was_active := _session_monitor.drop()
+	var monitor_was_active := _session_monitor.drop() if _backend == backend else false
 	if _backend != backend:
 		if monitor_was_active and not _session_monitor.is_active():
 			_session_monitor.announce_dropped()
@@ -270,7 +270,8 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 		# A registration belongs to the backend that made it; the next one
 		# cannot release it.
 		_release_held_game_mode(previous)
-		monitor_was_active = _session_monitor.drop() or monitor_was_active
+		if _backend == previous:
+			monitor_was_active = _session_monitor.drop() or monitor_was_active
 		if _backend != previous:
 			if _backend == backend:
 				if monitor_was_active and not _session_monitor.is_active():
@@ -750,19 +751,20 @@ func _create_default_backend() -> DesktopServicesBackend:
 # gdlint: enable=max-returns
 
 
-## Releases every GameMode registration still held through [param backend].
-## Best effort: there is nobody left to report a failure to. Skipped when the
-## portal name is unowned — [code]UnregisterGame[/code] would block and might
-## activate a service the session is restarting. [code]gamemoded[/code] drops
-## the pid when this process exits.
+## Releases GameMode holds on [param backend] (best effort; skipped while the
+## portal name is unowned). Drops each hold before calling out so a reentrant
+## backend swap neither unregisters twice nor clears the replacement's holds.
 func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
-	if _portal_name_owned:
-		for pid: int in _game_mode_pids.keys() + _game_mode_unanswered_pids.keys():
+	for pid: int in _game_mode_pids.keys() + _game_mode_unanswered_pids.keys():
+		if _backend != backend or not _portal_name_owned:
+			break
+		var held := _game_mode_pids.erase(pid)
+		if _game_mode_unanswered_pids.erase(pid) or held:
 			backend.game_mode_unregister(pid)
-	_game_mode_pids.clear()
-	_game_mode_unanswered_pids.clear()
-	# gamemoded already dropped these; there is nothing to unregister.
-	_game_mode_lost_pids.clear()
+	if _backend == backend:
+		_game_mode_pids.clear()
+		_game_mode_unanswered_pids.clear()
+		_game_mode_lost_pids.clear()
 
 
 ## Registers again every hold [code]gamemoded[/code] dropped. Left for later
