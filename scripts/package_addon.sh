@@ -23,8 +23,9 @@
 # The version in the filename defaults to plugin.cfg. --version overrides it.
 #
 # The zip bytes depend only on the file contents and SOURCE_DATE_EPOCH
-# (the commit time, unless you set it). Native libraries are not bit-identical
-# across compilers; given the same inputs, the archive is.
+# (the commit time, unless you set it). Timestamps outside the ZIP range are
+# clamped. Native libraries are not bit-identical across compilers; given the
+# same inputs, the archive is.
 
 set -euo pipefail
 
@@ -32,7 +33,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export TZ=UTC
 
 usage() {
-	sed -n '5,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '5,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 plugin_version() {
@@ -57,6 +58,7 @@ write_deterministic_zip() {
 	local destination="$2"
 	local epoch="$3"
 	python3 - "$root" "$destination" "$epoch" <<'PY'
+import calendar
 import sys
 import time
 import zipfile
@@ -65,7 +67,10 @@ from pathlib import Path
 root = Path(sys.argv[1])
 destination = Path(sys.argv[2])
 epoch = int(sys.argv[3])
-stamp = time.gmtime(epoch)[:6]
+# ZIP stores DOS timestamps: 1980–2107, in two-second increments.
+earliest = calendar.timegm((1980, 1, 1, 0, 0, 0))
+latest = calendar.timegm((2107, 12, 31, 23, 59, 58))
+stamp = time.gmtime(max(earliest, min(epoch, latest)))[:6]
 files = []
 for path in root.rglob("*"):
     if not path.is_file():
@@ -219,22 +224,28 @@ self_test() {
 		echo "A different SOURCE_DATE_EPOCH produced the same zip." >&2
 		exit 1
 	fi
-	unzip -l "$first" | grep -q 'bin/.gdignore'
-	unzip -l "$first" | grep -q 'bin/readme.txt'
-	python3 - "$first" <<'PY'
+	write_deterministic_zip "${work}/tree" "$second" 0
+	write_deterministic_zip "${work}/tree" "$third" 4354819200 # 2108-01-01 UTC
+	python3 - "$first" "$second" "$third" <<'PY'
 import sys
 import zipfile
 
-with zipfile.ZipFile(sys.argv[1]) as archive:
-    for info in archive.infolist():
-        if info.date_time != (2023, 11, 14, 22, 13, 20):
-            raise SystemExit(f"unexpected timestamp on {info.filename}: {info.date_time}")
-        mode = (info.external_attr >> 16) & 0xFFFF
-        if info.filename.endswith(".so"):
-            if mode != 0o755:
+stamps = [(2023, 11, 14, 22, 13, 20), (1980, 1, 1, 0, 0, 0), (2107, 12, 31, 23, 59, 58)]
+for path, stamp in zip(sys.argv[1:], stamps):
+    with zipfile.ZipFile(path) as archive:
+        if set(archive.namelist()) != {
+            "bin/.gdignore",
+            "bin/readme.txt",
+            "bin/libxdg_portals.linux.editor.x86_64.so",
+        }:
+            raise SystemExit(f"unexpected archive entries: {archive.namelist()}")
+        for info in archive.infolist():
+            if info.date_time != stamp:
+                raise SystemExit(f"unexpected timestamp on {info.filename}: {info.date_time}")
+            mode = (info.external_attr >> 16) & 0xFFFF
+            expected = 0o755 if info.filename.endswith(".so") else 0o644
+            if mode != expected:
                 raise SystemExit(f"{info.filename} mode is {oct(mode)}")
-        elif mode != 0o644:
-            raise SystemExit(f"{info.filename} mode is {oct(mode)}")
 PY
 	rm -rf "$work"
 	_CLEANUP_TMPDIR=""
