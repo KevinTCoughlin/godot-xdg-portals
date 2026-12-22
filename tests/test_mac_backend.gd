@@ -102,6 +102,19 @@ func test_backend_name_and_availability() -> void:
 	assert_eq(backend.power_saver_state(), -1, "and stops claiming to know the state")
 
 
+func test_shutdown_stops_forwarding_changes_from_the_monitor() -> void:
+	var fake := FakeMonitor.new()
+	var backend := _bound_backend(fake)
+	var emissions := capture(backend, "power_saver_changed")
+	fake.emit_change(true)
+	assert_eq(emissions.size(), 1, "the bound monitor forwards changes")
+
+	backend.shutdown()
+	backend.shutdown()
+	fake.emit_change(false)
+	assert_eq(emissions.size(), 1, "a shut-down backend no longer forwards changes")
+
+
 func test_binding_starts_observation_without_a_read() -> void:
 	# A game that only connects power_saver_changed never reads the state. The
 	# extension starts observing at construction; binding also reads once, so
