@@ -60,6 +60,9 @@ var _abandoned: Dictionary = {}
 var _early: Array = []
 var _screensaver: Variant = null
 var _state: int = STATE_UNKNOWN
+## Bumped on lifecycle transitions so an in-flight CreateMonitor call that
+## returns after a stop, drop, or portal loss cannot clobber newer state.
+var _epoch: int = 0
 
 
 func is_active() -> bool:
@@ -89,6 +92,7 @@ func stop() -> bool:
 	var owner := backend
 	var owned := portal_owned
 	var had_monitor := _wanted or is_active() or not _request.is_empty()
+	_epoch += 1
 	_wanted = false
 	_abandon_request()
 	var session := _session
@@ -114,6 +118,7 @@ func drop() -> bool:
 	var owned := portal_owned
 	var session := _session
 	var was_active := is_active()
+	_epoch += 1
 	backend = null
 	_wanted = false
 	_request = ""
@@ -174,6 +179,7 @@ func handle_session_closed(session: String) -> void:
 ## The portal bus name lost its owner. The session died with it; the monitor
 ## stays wanted.
 func handle_portal_lost() -> void:
+	_epoch += 1
 	_abandon_request()
 	_end()
 
@@ -186,7 +192,14 @@ func resume_after_portal_appeared(can_monitor: bool) -> void:
 
 
 func _create() -> bool:
-	var handle: String = backend.create_inhibit_monitor(_parent_window)
+	var owner := backend
+	_epoch += 1
+	var epoch := _epoch
+	var handle: String = owner.create_inhibit_monitor(_parent_window)
+	if backend != owner or _epoch != epoch or not _wanted:
+		if not handle.is_empty() and backend == owner:
+			_abandoned[handle] = true
+		return false
 	if handle.is_empty():
 		_wanted = false
 		return false
