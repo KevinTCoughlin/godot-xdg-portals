@@ -403,37 +403,30 @@ func query_game_mode(pid: int = 0) -> GameModeStatus:
 			return GameModeStatus.UNKNOWN
 
 
-## Asks GameMode to apply its optimisations to [param pid] ([code]0[/code] for the
-## current process). Returns [code]false[/code] when the request did not succeed.
+## Asks GameMode to apply its optimisations to [param pid] ([code]0[/code] for
+## this process). Returns [code]false[/code] when the request did not succeed.
 ##
 ## Idempotent for a pid this facade already registered: a second call returns
-## [code]true[/code] and does not call [code]RegisterGame[/code] again. The
-## portal rejects a duplicate with [code]-1[/code] — the daemon already knows
-## that pid — so calling through would report failure for a hold that exists.
-## A rejection when this facade holds nothing (GameMode missing, or another
-## client such as the engine already registered the pid) returns [code]false[/code]
-## and records no hold. [method query_game_mode] tells those apart.
-##
-## A registration still held when this node leaves the tree, or when
-## [method set_backend] replaces the backend, is released then. If
-## [code]gamemoded[/code] restarts while a hold is taken, the facade registers
-## the pid again with the new instance, when the backend can see the daemon
-## (see [signal DesktopServicesBackend.game_mode_daemon_presence_changed]).
-##
-## A call the portal did not answer in time returns [code]false[/code], but it
-## may still register the pid. [method release_game_mode] then unregisters it,
-## and a later request that the portal refuses as a duplicate takes the hold
-## over when [method query_game_mode] reports the pid registered.
+## [code]true[/code] without calling [code]RegisterGame[/code] again, since the
+## portal rejects duplicates with [code]-1[/code]. A rejection when this facade
+## holds nothing returns [code]false[/code] and records no hold; use
+## [method query_game_mode] to tell those apart. Held registrations are released
+## on tree exit or [method set_backend], and retaken after a [code]gamemoded[/code]
+## restart when daemon presence is observable. An unanswered call returns
+## [code]false[/code] but may still register the pid: [method release_game_mode]
+## unregisters it, and a later duplicate refusal claims it if registered.
 func request_game_mode(pid: int = 0) -> bool:
 	if not has_capability(Capability.GAME_MODE):
 		return false
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_pids.has(resolved):
 		return true
+	var backend := _backend
 	# A hold gamemoded dropped is asked for now, not when the daemon returns.
-	# The outcome of this call decides it either way.
 	_game_mode_lost_pids.erase(resolved)
-	var result: int = _backend.game_mode_register(resolved)
+	var result: int = backend.game_mode_register(resolved)
+	if _backend != backend:
+		return false
 	if result == DesktopServicesBackend.GAME_MODE_UNANSWERED:
 		_game_mode_unanswered_pids[resolved] = true
 		return false
@@ -441,23 +434,21 @@ func request_game_mode(pid: int = 0) -> bool:
 	_game_mode_unanswered_pids.erase(resolved)
 	if result != 0:
 		# Refused as a duplicate of the late registration: that one is ours.
-		if not unanswered or query_game_mode(resolved) != GameModeStatus.REGISTERED:
+		if (
+			not unanswered
+			or query_game_mode(resolved) != GameModeStatus.REGISTERED
+			or _backend != backend
+		):
 			return false
 	_game_mode_pids[resolved] = true
 	return true
 
 
-## Releases a registration made with [method request_game_mode].
-##
-## Returns [code]false[/code] without calling [code]UnregisterGame[/code] when
-## this facade holds nothing for [param pid]. That includes a request the
-## portal rejected, so a release cannot drop a registration another client made.
-## A request the portal never answered is the exception: it is unregistered,
-## because the portal may have made it after the call timed out.
-##
-## A hold that [code]gamemoded[/code] already dropped by exiting is released
-## locally, without a bus call, so it is not registered again when the daemon
-## returns.
+## Releases a registration made with [method request_game_mode]. Returns
+## [code]false[/code] without calling [code]UnregisterGame[/code] when this
+## facade holds nothing for [param pid] (except an unanswered request, which is
+## still unregistered). A hold [code]gamemoded[/code] dropped on exit is
+## released locally without a bus call.
 func release_game_mode(pid: int = 0) -> bool:
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_lost_pids.has(resolved):
@@ -465,14 +456,19 @@ func release_game_mode(pid: int = 0) -> bool:
 		return true
 	if not has_capability(Capability.GAME_MODE):
 		return false
+	var backend := _backend
 	if _game_mode_unanswered_pids.has(resolved):
 		_game_mode_unanswered_pids.erase(resolved)
-		return _backend.game_mode_unregister(resolved) == 0
+		return backend.game_mode_unregister(resolved) == 0
 	if not _game_mode_pids.has(resolved):
 		return false
-	if _backend.game_mode_unregister(resolved) != 0:
-		return false
+	# Drop before calling out so a reentrant swap neither unregisters twice nor
+	# clears the replacement backend's hold on return.
 	_game_mode_pids.erase(resolved)
+	if backend.game_mode_unregister(resolved) != 0:
+		if _backend == backend and _game_mode_daemon_present:
+			_game_mode_pids[resolved] = true
+		return false
 	return true
 
 
