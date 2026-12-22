@@ -534,6 +534,15 @@ func test_swapping_to_target_during_set_backend_game_mode_release_keeps_state() 
 	assert_eq(replacement.calls_to("game_mode_unregister").size(), 1)
 
 
+class _ErroringRegisterMock:
+	extends DesktopServicesMockBackend
+
+	func game_mode_register(pid: int) -> int:
+		var result := super.game_mode_register(pid)
+		emit_error("GameMode.RegisterGame", "register failed for %d" % pid)
+		return result
+
+
 class _ErroringUnregisterMock:
 	extends DesktopServicesMockBackend
 
@@ -541,3 +550,70 @@ class _ErroringUnregisterMock:
 		var result := super.game_mode_unregister(pid)
 		emit_error("GameMode.UnregisterGame", "unregister failed for %d" % pid)
 		return result
+
+
+func test_swapping_backend_during_request_game_mode_does_not_poison_replacement() -> void:
+	var old := _ErroringRegisterMock.new()
+	portal.set_backend(old)
+	var replacement := DesktopServicesMockBackend.new()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal.set_backend(replacement),
+		CONNECT_ONE_SHOT
+	)
+
+	assert_false(
+		portal.request_game_mode(100),
+		"a registration on a replaced backend must not report a hold on the replacement"
+	)
+	assert_eq(portal.get_backend(), replacement)
+	assert_true(
+		portal.request_game_mode(100), "the replacement backend can register the pid itself"
+	)
+	assert_eq(
+		replacement.calls_to("game_mode_register").size(),
+		1,
+		"the old backend's result must not short-circuit registration on the replacement"
+	)
+
+	var old_unanswered := _ErroringRegisterMock.new()
+	old_unanswered.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	portal.set_backend(old_unanswered)
+	var replacement_two := DesktopServicesMockBackend.new()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal.set_backend(replacement_two),
+		CONNECT_ONE_SHOT
+	)
+
+	assert_false(portal.request_game_mode(101))
+	assert_eq(portal.get_backend(), replacement_two)
+	assert_false(
+		portal.release_game_mode(101),
+		"an unanswered result on the old backend must not become an unanswered hold on replacement"
+	)
+	assert_eq(replacement_two.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_swapping_backend_during_release_game_mode_keeps_replacement_hold() -> void:
+	var old := _ErroringUnregisterMock.new()
+	portal.set_backend(old)
+	assert_true(portal.request_game_mode(100))
+	var replacement := DesktopServicesMockBackend.new()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			portal.set_backend(replacement)
+			assert_true(portal.request_game_mode(100)),
+		CONNECT_ONE_SHOT
+	)
+
+	assert_true(portal.release_game_mode(100))
+	assert_eq(portal.get_backend(), replacement)
+	assert_eq(
+		old.calls_to("game_mode_unregister").size(),
+		1,
+		"reentrant set_backend must not unregister the same pid twice on the old backend"
+	)
+	assert_true(
+		portal.release_game_mode(100),
+		"returning from the old unregister must not erase the replacement backend's hold"
+	)
+	assert_eq(replacement.calls_to("game_mode_unregister").size(), 1)
