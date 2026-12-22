@@ -245,11 +245,14 @@ func _exit_tree() -> void:
 
 ## Replaces the active backend. Tests use this to inject an
 ## [DesktopServicesMockBackend]; the previous backend is shut down and disconnected.
+## Passing the already active backend leaves it unchanged.
 func set_backend(backend: DesktopServicesBackend) -> void:
 	if backend == null:
 		push_error(
 			"DesktopServices.set_backend() requires a backend; use DesktopServicesNullBackend.new()."
 		)
+		return
+	if backend == _backend:
 		return
 
 	if _backend != null:

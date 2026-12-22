@@ -17,6 +17,15 @@ func test_set_backend_emits_capabilities_changed() -> void:
 	assert_eq(emissions.size(), 1, "swapping a backend re-discovers capabilities")
 
 
+func test_setting_the_active_backend_is_a_no_op() -> void:
+	assert_true(portal.request_game_mode())
+	var emissions := capture(portal, "capabilities_changed")
+	portal.set_backend(portal.get_backend())
+	assert_eq(mock.calls_to("shutdown").size(), 0, "the active backend must stay live")
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 0, "the hold must stay active")
+	assert_eq(emissions.size(), 0, "the backend did not change")
+
+
 func test_set_backend_rejects_null() -> void:
 	# push_error() is expected here; the previous backend must survive.
 	portal.set_backend(null)
