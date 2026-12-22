@@ -257,3 +257,85 @@ class _ProbeCountingMock:
 	func clear_probes() -> void:
 		capability_probes = 0
 		version_probes = 0
+
+
+func test_native_backend_shutdown_disconnects_signals_and_clears_versions() -> void:
+	var fake := _FakeNativePortal.new()
+	var backend := DesktopServicesNativeBackend.new()
+	backend._bind(fake)
+	var caps := backend.get_capabilities()
+	assert_true(bool(caps[Facade.Capability.OPEN_URI]), "open_uri capability discovered")
+	assert_eq(
+		backend.get_interface_version(Facade.Capability.OPEN_URI),
+		5,
+		"interface version cached before shutdown"
+	)
+
+	var power := capture(backend, "power_saver_changed")
+	var requests := capture(backend, "request_completed")
+	var actions := capture(backend, "notification_action_invoked")
+	var errors := capture(backend, "portal_error")
+	var presence := capture(backend, "portal_presence_changed")
+	var daemon := capture(backend, "game_mode_daemon_presence_changed")
+	var states := capture(backend, "inhibit_state_changed")
+	var closed := capture(backend, "session_closed")
+
+	fake.emit_all()
+	assert_eq(power.size(), 1, "power_saver_changed forwarded while bound")
+	assert_eq(requests.size(), 1, "request_completed forwarded while bound")
+	assert_eq(actions.size(), 1, "notification_action_invoked forwarded while bound")
+	assert_eq(errors.size(), 1, "portal_error forwarded while bound")
+	assert_eq(presence.size(), 1, "portal_presence_changed forwarded while bound")
+	assert_eq(daemon.size(), 1, "game_mode_daemon_presence_changed forwarded while bound")
+	assert_eq(states.size(), 1, "inhibit_state_changed forwarded while bound")
+	assert_eq(closed.size(), 1, "session_closed forwarded while bound")
+
+	backend.shutdown()
+	backend.shutdown()
+	assert_false(backend.is_available(), "a shut-down native backend reports unavailable")
+	assert_eq(
+		backend.get_interface_version(Facade.Capability.OPEN_URI),
+		-1,
+		"cached interface versions are cleared on shutdown"
+	)
+
+	fake.emit_all()
+	assert_eq(power.size(), 1, "power_saver_changed is disconnected on shutdown")
+	assert_eq(requests.size(), 1, "request_completed is disconnected on shutdown")
+	assert_eq(actions.size(), 1, "notification_action_invoked is disconnected on shutdown")
+	assert_eq(errors.size(), 1, "portal_error is disconnected on shutdown")
+	assert_eq(presence.size(), 1, "portal_presence_changed is disconnected on shutdown")
+	assert_eq(daemon.size(), 1, "game_mode_daemon_presence_changed is disconnected on shutdown")
+	assert_eq(states.size(), 1, "inhibit_state_changed is disconnected on shutdown")
+	assert_eq(closed.size(), 1, "session_closed is disconnected on shutdown")
+
+
+class _FakeNativePortal:
+	extends RefCounted
+
+	signal power_saver_changed(enabled: bool)
+	signal request_completed(handle: String, response: int, results: Dictionary)
+	signal notification_action_invoked(id: String, action: String, parameters: Array)
+	signal portal_error(context: String, message: String)
+	signal portal_presence_changed(available: bool)
+	signal game_mode_daemon_presence_changed(available: bool)
+	signal inhibit_state_changed(
+		session_handle: String, screensaver_active: Variant, session_state: int
+	)
+	signal session_closed(session_handle: String)
+
+	func is_available() -> bool:
+		return true
+
+	func get_interface_versions() -> Dictionary:
+		return {"org.freedesktop.portal.OpenURI": 5}
+
+	func emit_all() -> void:
+		power_saver_changed.emit(true)
+		request_completed.emit("/req/1", 0, {})
+		notification_action_invoked.emit("id", "act", [])
+		portal_error.emit("ctx", "msg")
+		portal_presence_changed.emit(true)
+		game_mode_daemon_presence_changed.emit(true)
+		inhibit_state_changed.emit("/sess/1", true, 1)
+		session_closed.emit("/sess/1")
