@@ -301,6 +301,87 @@ func test_stop_closes_session_before_announcing_exit_tree() -> void:
 	assert_null(portal._backend, "exit_tree leaves no backend behind")
 
 
+func test_exiting_tree_from_capabilities_changed_on_portal_return_skips_restart() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	mock.emit_portal_presence(false)
+	var old := mock
+	portal.capabilities_changed.connect(func() -> void: portal._exit_tree(), CONNECT_ONE_SHOT)
+	mock.emit_portal_presence(true)
+
+	assert_null(portal._backend, "exiting during portal return must not recreate a backend")
+	assert_eq(
+		old.calls_to("create_inhibit_monitor").size(),
+		1,
+		"no monitor restart should run after _exit_tree"
+	)
+
+
+func test_swapping_backend_from_capabilities_changed_on_portal_return_keeps_monitor() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	mock.emit_portal_presence(false)
+	var replacement := DesktopServicesMockBackend.new()
+	portal.capabilities_changed.connect(
+		func() -> void:
+			portal.set_backend(replacement)
+			assert_true(portal.start_session_monitor("wayland:replacement")),
+		CONNECT_ONE_SHOT
+	)
+	mock.emit_portal_presence(true)
+
+	var replacement_calls := replacement.calls_to("create_inhibit_monitor")
+	assert_eq(
+		replacement_calls.size(),
+		1,
+		"the old portal return must not abandon or duplicate the replacement's monitor"
+	)
+	if replacement_calls.size() == 1:
+		replacement.complete_request(
+			"%s1" % replacement.next_handle_prefix,
+			DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+			{"session_handle": session + "_replacement"}
+		)
+	assert_true(portal.is_session_monitor_active())
+	assert_eq(replacement.calls_to("close_session").size(), 0)
+
+
+func test_swapping_backend_from_monitor_loss_skips_stale_capabilities_changed() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var replacement := DesktopServicesMockBackend.new()
+	var emissions := capture(portal, "capabilities_changed")
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				portal.set_backend(replacement),
+		CONNECT_ONE_SHOT
+	)
+	mock.emit_portal_presence(false)
+
+	assert_eq(portal.get_backend(), replacement)
+	assert_eq(
+		emissions.size(),
+		1,
+		"capabilities_changed fires once for set_backend, not again for the disconnected backend"
+	)
+
+
 func test_reentering_the_tree_selects_a_fresh_backend() -> void:
 	# The runner's tree is not live, so add/remove never emit these. Call them
 	# in the order a reparent uses: exit, then enter. `_ready` does not run again.

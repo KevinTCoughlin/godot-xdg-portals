@@ -766,10 +766,13 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 ## pid the new daemon rejects is dropped and reported: the hold is not there,
 ## and repeating the call would not change that.
 func _retake_lost_game_mode() -> void:
+	var backend := _backend
 	# Keep each retry pending until it is attempted: an error handler can
-	# release a later pid or replace the backend while this loop is running.
+	# release a later pid or replace/exit the backend while this loop is running.
 	for pid: int in _game_mode_lost_pids.keys():
-		if not _game_mode_daemon_present or not has_capability(Capability.GAME_MODE):
+		if _backend != backend or not _game_mode_daemon_present:
+			return
+		if not has_capability(Capability.GAME_MODE):
 			return
 		if not _game_mode_lost_pids.has(pid):
 			continue
@@ -860,30 +863,30 @@ func _on_portal_error(context: String, message: String) -> void:
 	portal_error.emit(context, message)
 
 
-## A new portal instance is up. Re-read what it exports. A disappearance is
-## not probed: the name is unowned, and a call would only stall or activate a
-## service the session is already restarting. Cached capabilities are dropped
-## instead, so the next call fails locally. GameMode holds are left alone —
-## gamemoded tracks the game process, not the portal process, so a restart
-## does not drop them and registering again would be rejected. Holds that
-## gamemoded itself dropped are taken again here if a new daemon came up while
-## the portal was away; otherwise they keep waiting for one.
+## A new portal instance is up: re-read its capabilities, retire any session
+## from the old instance, then announce and resume GameMode/session monitoring.
+## Disappearance drops cached capabilities locally without probing an unowned
+## name; GameMode holds stay with gamemoded until it drops them itself.
 func _on_portal_presence_changed(available: bool) -> void:
+	var backend := _backend
+	if not available and not _portal_name_owned:
+		return
+	_portal_name_owned = available
+	_session_monitor.portal_owned = available
 	if available:
-		_portal_name_owned = true
-		refresh_capabilities()
-		_retake_lost_game_mode()
-		_session_monitor.portal_owned = true
-		_session_monitor.handle_portal_appeared(_can_monitor_session())
-		return
-	if not _portal_name_owned:
-		return
-	_portal_name_owned = false
-	_capabilities = {}
-	_interface_versions = {}
-	_session_monitor.portal_owned = false
+		_read_capabilities()
+	else:
+		_capabilities = {}
+		_interface_versions = {}
 	_session_monitor.handle_portal_lost()
+	if _backend != backend or _portal_name_owned != available:
+		return
 	capabilities_changed.emit()
+	if not available or _backend != backend or not _portal_name_owned:
+		return
+	_retake_lost_game_mode()
+	if _backend == backend and _portal_name_owned:
+		_session_monitor.resume_after_portal_appeared(_can_monitor_session())
 
 
 ## gamemoded, not the portal, holds GameMode registrations. When it goes away

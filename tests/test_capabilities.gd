@@ -123,3 +123,70 @@ func test_interface_name_mapping_is_complete() -> void:
 		assert_true(
 			String(Facade.INTERFACE_NAMES[capability]).begins_with("org.freedesktop.portal.")
 		)
+
+
+func test_starting_monitor_from_capabilities_changed_on_portal_return_is_kept() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix, Facade.Response.SUCCESS, {"session_handle": session}
+	)
+	mock.emit_portal_presence(false)
+	var started_handles: Array[String] = []
+	portal.capabilities_changed.connect(
+		func() -> void:
+			assert_true(portal.start_session_monitor("wayland:from-caps"))
+			started_handles.append(
+				"%s%d" % [mock.next_handle_prefix, mock.calls_to("create_inhibit_monitor").size()]
+			),
+		CONNECT_ONE_SHOT
+	)
+	mock.emit_portal_presence(true)
+
+	var calls := mock.calls_to("create_inhibit_monitor")
+	assert_eq(calls.size(), 2, "only the handler's restart request should be sent")
+	if calls.size() >= 2:
+		assert_eq(calls[1]["args"][0], "wayland:from-caps")
+	assert_eq(started_handles.size(), 1)
+	if started_handles.size() == 1:
+		mock.complete_request(
+			started_handles[0], Facade.Response.SUCCESS, {"session_handle": session + "_caps"}
+		)
+	assert_true(portal.is_session_monitor_active(), "the handler's monitor activates")
+	assert_eq(
+		mock.calls_to("close_session").size(),
+		0,
+		"the handler's request must not be abandoned as an orphan"
+	)
+
+
+func test_stopping_monitor_from_capabilities_changed_on_gapless_replacement_skips_close() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix, Facade.Response.SUCCESS, {"session_handle": session}
+	)
+	var active_during_caps: Array[bool] = []
+	portal.capabilities_changed.connect(
+		func() -> void:
+			active_during_caps.append(portal.is_session_monitor_active())
+			assert_true(portal.stop_session_monitor()),
+		CONNECT_ONE_SHOT
+	)
+	mock.emit_portal_presence(true)
+
+	assert_eq(
+		active_during_caps,
+		[false],
+		"the old portal's session is already ended before capabilities_changed"
+	)
+	assert_eq(
+		mock.calls_to("close_session").size(),
+		0,
+		"stopping after replacement must not call close_session on the new portal"
+	)
+	assert_eq(
+		mock.calls_to("create_inhibit_monitor").size(),
+		1,
+		"a monitor stopped during capabilities_changed must not restart"
+	)

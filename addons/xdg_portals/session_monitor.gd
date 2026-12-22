@@ -176,13 +176,9 @@ func handle_portal_lost() -> void:
 	_end()
 
 
-## A new portal instance is up. Any session belonged to the old one, so it is
-## reported ended (a replacement without a gap never reported the old one
-## gone), and a monitor still wanted is asked of the new instance.
-func handle_portal_appeared(can_monitor: bool) -> void:
-	_abandon_request()
-	_end()
-	# The inactive notification can let a handler start the replacement itself.
+## Starts a still-wanted monitor on the new portal instance, unless a signal
+## handler already started or stopped one.
+func resume_after_portal_appeared(can_monitor: bool) -> void:
 	if _wanted and can_monitor and not is_active() and _request.is_empty():
 		_create()
 
