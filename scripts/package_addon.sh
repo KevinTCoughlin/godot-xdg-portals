@@ -29,6 +29,8 @@
 
 set -euo pipefail
 
+# Resolve relative paths from the working directory, not the caller's search path.
+unset CDPATH
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export TZ=UTC
 
@@ -203,7 +205,7 @@ package_linux() {
 }
 
 self_test() {
-	local work first second third epoch option trailing output status
+	local work first second third epoch option trailing output status fixture addon library
 	local -a args
 	for option in --layout --output --arch --version --revision; do
 		for trailing in '' --help -h; do
@@ -223,6 +225,25 @@ self_test() {
 	work="$(mktemp -d)"
 	_CLEANUP_TMPDIR="$work"
 	trap 'rm -rf "${_CLEANUP_TMPDIR:-}"' EXIT
+	# An inherited CDPATH must not redirect a relative --output argument.
+	fixture="${work}/fixture"
+	addon="${fixture}/addons/xdg_portals"
+	mkdir -p "${fixture}/scripts" "${addon}/bin" "${work}/elsewhere/dist"
+	cp "${BASH_SOURCE[0]}" "${fixture}/scripts/package_addon.sh"
+	cp "$REPO_ROOT/"{README.md,LICENSE,CHANGELOG.md,THIRD_PARTY_NOTICES.md} "$fixture/"
+	cp "$REPO_ROOT/addons/xdg_portals/"{plugin.cfg,xdg_portals.gdextension} "$addon/"
+	while IFS= read -r library; do
+		touch "${fixture}/${library#res://}"
+	done < <(gdextension_libraries)
+	if ! (
+		cd "$fixture" &&
+			CDPATH="${work}/elsewhere" SOURCE_DATE_EPOCH=1700000000 \
+				bash scripts/package_addon.sh --layout asset-store --version 1.2.3 --output dist >/dev/null &&
+			cd dist && sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
+	); then
+		echo "A relative --output must resolve from the working directory." >&2
+		exit 1
+	fi
 	mkdir -p "${work}/tree/bin" "${work}/out"
 	printf 'hello\n' > "${work}/tree/bin/readme.txt"
 	printf 'ignore\n' > "${work}/tree/bin/.gdignore"
