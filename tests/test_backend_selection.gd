@@ -232,6 +232,75 @@ func test_restarting_monitor_during_exit_tree_does_not_wedge_reload() -> void:
 	)
 
 
+func test_unavailable_reason_during_exit_tree_does_not_recreate_backend() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var reasons: Array[String] = []
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				reasons.append(portal.get_unavailable_reason())
+				portal.refresh_capabilities(),
+		CONNECT_ONE_SHOT
+	)
+	portal._exit_tree()
+	assert_eq(reasons.size(), 1, "get_unavailable_reason returns without crashing")
+	if reasons.size() == 1:
+		assert_ne(reasons[0], "", "an exiting facade still returns a non-empty reason")
+	assert_null(portal._backend, "teardown queries must not recreate a default backend")
+
+
+func test_stop_closes_session_before_announcing_backend_swap() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var first := mock
+	var second := DesktopServicesMockBackend.new()
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				portal.set_backend(second),
+		CONNECT_ONE_SHOT
+	)
+	assert_true(portal.stop_session_monitor())
+	assert_eq(portal.get_backend(), second, "the handler's backend replacement is kept")
+	assert_eq(first.calls_to("close_session").size(), 1, "the old session closes on its owner")
+	assert_eq(
+		second.calls_to("close_session").size(),
+		0,
+		"the old session must not be closed on the replacement"
+	)
+
+
+func test_stop_closes_session_before_announcing_exit_tree() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var first := mock
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				portal._exit_tree(),
+		CONNECT_ONE_SHOT
+	)
+	assert_true(portal.stop_session_monitor())
+	assert_eq(first.calls_to("close_session").size(), 1, "the session closes before exit")
+	assert_null(portal._backend, "exit_tree leaves no backend behind")
+
+
 func test_reentering_the_tree_selects_a_fresh_backend() -> void:
 	# The runner's tree is not live, so add/remove never emit these. Call them
 	# in the order a reparent uses: exit, then enter. `_ready` does not run again.

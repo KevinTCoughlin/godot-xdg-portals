@@ -86,17 +86,22 @@ func start(parent_window: String, can_monitor: bool) -> bool:
 
 
 func stop() -> bool:
+	var owner := backend
+	var owned := portal_owned
 	var had_monitor := _wanted or is_active() or not _request.is_empty()
 	_wanted = false
 	_abandon_request()
 	var session := _session
-	_end()
-	if session.is_empty():
-		return had_monitor
-	if not portal_owned:
-		# The session died with the old instance.
-		return true
-	return backend.close_session(session)
+	var was_active := is_active()
+	_session = ""
+	_screensaver = null
+	_state = STATE_UNKNOWN
+	var closed := true
+	if not session.is_empty() and owned and owner != null:
+		closed = owner.close_session(session)
+	if was_active:
+		active_changed.emit(false)
+	return closed if not session.is_empty() else had_monitor
 
 
 ## Closes the monitor before [member backend] is replaced or shut down, without
