@@ -136,3 +136,73 @@ func test_unanswered_registration_after_daemon_restart_is_released() -> void:
 	mock.next_game_mode_result = 0
 	assert_true(portal.release_game_mode(4242))
 	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+
+
+func test_retake_error_handler_exiting_tree_does_not_recreate_backend() -> void:
+	assert_true(portal.request_game_mode(4242))
+	assert_true(portal.request_game_mode(4343))
+	mock.emit_game_mode_daemon_presence(false)
+	mock.clear_calls()
+	mock.next_game_mode_result = -1
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal._exit_tree(), CONNECT_ONE_SHOT
+	)
+	mock.emit_game_mode_daemon_presence(true)
+
+	assert_null(portal._backend, "exiting during GameMode retake must not recreate a backend")
+	assert_eq(
+		mock.calls_to("game_mode_register").size(),
+		1,
+		"the remaining pid must not be retried after _exit_tree"
+	)
+
+
+class _ErroringRetakeMock:
+	extends DesktopServicesMockBackend
+
+	func game_mode_register(pid: int) -> int:
+		var result := super.game_mode_register(pid)
+		emit_error("GameMode.RegisterGame", "register error for %d" % pid)
+		return result
+
+
+func test_swapping_or_exiting_during_retake_does_not_emit_stale_failure_error() -> void:
+	var old := _ErroringRetakeMock.new()
+	portal.set_backend(old)
+	assert_true(portal.request_game_mode(4242))
+	assert_true(portal.request_game_mode(4343))
+	old.emit_game_mode_daemon_presence(false)
+	old.clear_calls()
+
+	var replacement := DesktopServicesMockBackend.new()
+	var errors := capture(portal, "portal_error")
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal.set_backend(replacement),
+		CONNECT_ONE_SHOT
+	)
+	old.emit_game_mode_daemon_presence(true)
+
+	assert_eq(portal.get_backend(), replacement)
+	assert_eq(
+		errors.size(),
+		1,
+		"a backend swap during retake must not emit a second stale retake failure error"
+	)
+	assert_eq(old.calls_to("game_mode_register").size(), 1)
+
+	var exiting := _ErroringRetakeMock.new()
+	portal.set_backend(exiting)
+	assert_true(portal.request_game_mode(4242))
+	exiting.emit_game_mode_daemon_presence(false)
+	errors.clear()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal._exit_tree(), CONNECT_ONE_SHOT
+	)
+	exiting.emit_game_mode_daemon_presence(true)
+
+	assert_null(portal._backend)
+	assert_eq(
+		errors.size(),
+		1,
+		"exiting the tree during retake must not emit a stale retake failure error"
+	)

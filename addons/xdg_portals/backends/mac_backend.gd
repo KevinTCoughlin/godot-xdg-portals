@@ -83,7 +83,8 @@ func power_saver_state() -> int:
 
 func shutdown() -> void:
 	if _native != null:
-		_native.disconnect("power_saver_changed", _on_power_saver_changed)
+		if _native.is_connected(&"power_saver_changed", _on_power_saver_changed):
+			_native.disconnect(&"power_saver_changed", _on_power_saver_changed)
 		_native = null
 
 

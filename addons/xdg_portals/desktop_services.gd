@@ -232,7 +232,7 @@ func _exit_tree() -> void:
 	# from that call still has somewhere to go. A handler that swaps backends
 	# mid-release keeps the replacement.
 	_release_held_game_mode(backend)
-	var monitor_was_active := _session_monitor.drop()
+	var monitor_was_active := _session_monitor.drop() if _backend == backend else false
 	if _backend != backend:
 		if monitor_was_active and not _session_monitor.is_active():
 			_session_monitor.announce_dropped()
@@ -244,9 +244,7 @@ func _exit_tree() -> void:
 	_interface_versions = {}
 	_restore_on_enter = true
 	if monitor_was_active:
-		_exiting_tree = true
 		_session_monitor.announce_dropped()
-		_exiting_tree = false
 
 
 # --- Backend management -------------------------------------------------------
@@ -270,7 +268,8 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 		# A registration belongs to the backend that made it; the next one
 		# cannot release it.
 		_release_held_game_mode(previous)
-		monitor_was_active = _session_monitor.drop() or monitor_was_active
+		if _backend == previous:
+			monitor_was_active = _session_monitor.drop() or monitor_was_active
 		if _backend != previous:
 			if _backend == backend:
 				if monitor_was_active and not _session_monitor.is_active():
@@ -306,7 +305,7 @@ func get_backend() -> DesktopServicesBackend:
 ## Short name of the active backend: "native", "macos", "null" or "mock".
 func get_backend_name() -> String:
 	_ensure_backend()
-	return _backend.get_backend_name()
+	return _backend.get_backend_name() if _backend != null else "none"
 
 
 ## Whether portal calls can be attempted at all on this machine.
@@ -342,6 +341,10 @@ func refresh_capabilities() -> void:
 
 
 func _read_capabilities() -> void:
+	if not _portal_name_owned:
+		_capabilities = {}
+		_interface_versions = {}
+		return
 	_capabilities = _backend.get_capabilities()
 	_interface_versions = {}
 	for capability: int in Capability.values():
@@ -398,37 +401,30 @@ func query_game_mode(pid: int = 0) -> GameModeStatus:
 			return GameModeStatus.UNKNOWN
 
 
-## Asks GameMode to apply its optimisations to [param pid] ([code]0[/code] for the
-## current process). Returns [code]false[/code] when the request did not succeed.
+## Asks GameMode to apply its optimisations to [param pid] ([code]0[/code] for
+## this process). Returns [code]false[/code] when the request did not succeed.
 ##
 ## Idempotent for a pid this facade already registered: a second call returns
-## [code]true[/code] and does not call [code]RegisterGame[/code] again. The
-## portal rejects a duplicate with [code]-1[/code] — the daemon already knows
-## that pid — so calling through would report failure for a hold that exists.
-## A rejection when this facade holds nothing (GameMode missing, or another
-## client such as the engine already registered the pid) returns [code]false[/code]
-## and records no hold. [method query_game_mode] tells those apart.
-##
-## A registration still held when this node leaves the tree, or when
-## [method set_backend] replaces the backend, is released then. If
-## [code]gamemoded[/code] restarts while a hold is taken, the facade registers
-## the pid again with the new instance, when the backend can see the daemon
-## (see [signal DesktopServicesBackend.game_mode_daemon_presence_changed]).
-##
-## A call the portal did not answer in time returns [code]false[/code], but it
-## may still register the pid. [method release_game_mode] then unregisters it,
-## and a later request that the portal refuses as a duplicate takes the hold
-## over when [method query_game_mode] reports the pid registered.
+## [code]true[/code] without calling [code]RegisterGame[/code] again, since the
+## portal rejects duplicates with [code]-1[/code]. A rejection when this facade
+## holds nothing returns [code]false[/code] and records no hold; use
+## [method query_game_mode] to tell those apart. Held registrations are released
+## on tree exit or [method set_backend], and retaken after a [code]gamemoded[/code]
+## restart when daemon presence is observable. An unanswered call returns
+## [code]false[/code] but may still register the pid: [method release_game_mode]
+## unregisters it, and a later duplicate refusal claims it if registered.
 func request_game_mode(pid: int = 0) -> bool:
 	if not has_capability(Capability.GAME_MODE):
 		return false
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_pids.has(resolved):
 		return true
+	var backend := _backend
 	# A hold gamemoded dropped is asked for now, not when the daemon returns.
-	# The outcome of this call decides it either way.
 	_game_mode_lost_pids.erase(resolved)
-	var result: int = _backend.game_mode_register(resolved)
+	var result: int = backend.game_mode_register(resolved)
+	if _backend != backend:
+		return false
 	if result == DesktopServicesBackend.GAME_MODE_UNANSWERED:
 		_game_mode_unanswered_pids[resolved] = true
 		return false
@@ -436,23 +432,21 @@ func request_game_mode(pid: int = 0) -> bool:
 	_game_mode_unanswered_pids.erase(resolved)
 	if result != 0:
 		# Refused as a duplicate of the late registration: that one is ours.
-		if not unanswered or query_game_mode(resolved) != GameModeStatus.REGISTERED:
+		if (
+			not unanswered
+			or query_game_mode(resolved) != GameModeStatus.REGISTERED
+			or _backend != backend
+		):
 			return false
 	_game_mode_pids[resolved] = true
 	return true
 
 
-## Releases a registration made with [method request_game_mode].
-##
-## Returns [code]false[/code] without calling [code]UnregisterGame[/code] when
-## this facade holds nothing for [param pid]. That includes a request the
-## portal rejected, so a release cannot drop a registration another client made.
-## A request the portal never answered is the exception: it is unregistered,
-## because the portal may have made it after the call timed out.
-##
-## A hold that [code]gamemoded[/code] already dropped by exiting is released
-## locally, without a bus call, so it is not registered again when the daemon
-## returns.
+## Releases a registration made with [method request_game_mode]. Returns
+## [code]false[/code] without calling [code]UnregisterGame[/code] when this
+## facade holds nothing for [param pid] (except an unanswered request, which is
+## still unregistered). A hold [code]gamemoded[/code] dropped on exit is
+## released locally without a bus call.
 func release_game_mode(pid: int = 0) -> bool:
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_lost_pids.has(resolved):
@@ -460,14 +454,19 @@ func release_game_mode(pid: int = 0) -> bool:
 		return true
 	if not has_capability(Capability.GAME_MODE):
 		return false
+	var backend := _backend
 	if _game_mode_unanswered_pids.has(resolved):
 		_game_mode_unanswered_pids.erase(resolved)
-		return _backend.game_mode_unregister(resolved) == 0
+		return backend.game_mode_unregister(resolved) == 0
 	if not _game_mode_pids.has(resolved):
 		return false
-	if _backend.game_mode_unregister(resolved) != 0:
-		return false
+	# Drop before calling out so a reentrant swap neither unregisters twice nor
+	# clears the replacement backend's hold on return.
 	_game_mode_pids.erase(resolved)
+	if backend.game_mode_unregister(resolved) != 0:
+		if _backend == backend and _game_mode_daemon_present:
+			_game_mode_pids[resolved] = true
+		return false
 	return true
 
 
@@ -702,7 +701,7 @@ func remove_notification(id: String) -> bool:
 ## [method _ready] runs — an autoload may be reached from another autoload's
 ## [method Node._ready], and tests construct the node outside the tree.
 func _ensure_backend() -> void:
-	if _backend == null:
+	if _backend == null and not _exiting_tree:
 		_restore_on_enter = false
 		set_backend(_create_default_backend())
 
@@ -746,19 +745,19 @@ func _create_default_backend() -> DesktopServicesBackend:
 # gdlint: enable=max-returns
 
 
-## Releases every GameMode registration still held through [param backend].
-## Best effort: there is nobody left to report a failure to. Skipped when the
-## portal name is unowned — [code]UnregisterGame[/code] would block and might
-## activate a service the session is restarting. [code]gamemoded[/code] drops
-## the pid when this process exits.
+## Releases GameMode holds on [param backend] (best effort; skipped while
+## unowned), dropping each hold first so a reentrant swap stays clean.
 func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
-	if _portal_name_owned:
-		for pid: int in _game_mode_pids.keys() + _game_mode_unanswered_pids.keys():
+	for pid: int in _game_mode_pids.keys() + _game_mode_unanswered_pids.keys():
+		if _backend != backend or not _portal_name_owned:
+			break
+		var held := _game_mode_pids.erase(pid)
+		if _game_mode_unanswered_pids.erase(pid) or held:
 			backend.game_mode_unregister(pid)
-	_game_mode_pids.clear()
-	_game_mode_unanswered_pids.clear()
-	# gamemoded already dropped these; there is nothing to unregister.
-	_game_mode_lost_pids.clear()
+	if _backend == backend:
+		_game_mode_pids.clear()
+		_game_mode_unanswered_pids.clear()
+		_game_mode_lost_pids.clear()
 
 
 ## Registers again every hold [code]gamemoded[/code] dropped. Left for later
@@ -766,14 +765,19 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 ## pid the new daemon rejects is dropped and reported: the hold is not there,
 ## and repeating the call would not change that.
 func _retake_lost_game_mode() -> void:
+	var backend := _backend
 	# Keep each retry pending until it is attempted: an error handler can
-	# release a later pid or replace the backend while this loop is running.
+	# release a later pid or replace/exit the backend while this loop is running.
 	for pid: int in _game_mode_lost_pids.keys():
-		if not _game_mode_daemon_present or not has_capability(Capability.GAME_MODE):
+		if _backend != backend or not _game_mode_daemon_present:
+			return
+		if not has_capability(Capability.GAME_MODE):
 			return
 		if not _game_mode_lost_pids.has(pid):
 			continue
 		if not request_game_mode(pid):
+			if _backend != backend or not _game_mode_daemon_present:
+				return
 			portal_error.emit(
 				"GameMode.RegisterGame",
 				"Could not register pid %d with GameMode again after gamemoded restarted." % pid
@@ -841,7 +845,11 @@ func _on_session_monitor_error(context: String, message: String) -> void:
 
 
 func _on_session_monitor_active_changed(active: bool) -> void:
+	var was_exiting := _exiting_tree
+	if not active and _backend == null and _restore_on_enter:
+		_exiting_tree = true
 	session_monitor_changed.emit(active)
+	_exiting_tree = was_exiting
 
 
 func _on_screensaver_changed(active: bool) -> void:
@@ -860,30 +868,26 @@ func _on_portal_error(context: String, message: String) -> void:
 	portal_error.emit(context, message)
 
 
-## A new portal instance is up. Re-read what it exports. A disappearance is
-## not probed: the name is unowned, and a call would only stall or activate a
-## service the session is already restarting. Cached capabilities are dropped
-## instead, so the next call fails locally. GameMode holds are left alone —
-## gamemoded tracks the game process, not the portal process, so a restart
-## does not drop them and registering again would be rejected. Holds that
-## gamemoded itself dropped are taken again here if a new daemon came up while
-## the portal was away; otherwise they keep waiting for one.
+## A new portal instance is up: re-read its capabilities, retire any session
+## from the old instance, then announce and resume GameMode/session monitoring.
+## Disappearance drops cached capabilities locally without probing an unowned
+## name; GameMode holds stay with gamemoded until it drops them itself.
 func _on_portal_presence_changed(available: bool) -> void:
-	if available:
-		_portal_name_owned = true
-		refresh_capabilities()
-		_retake_lost_game_mode()
-		_session_monitor.portal_owned = true
-		_session_monitor.handle_portal_appeared(_can_monitor_session())
+	var backend := _backend
+	if not available and not _portal_name_owned:
 		return
-	if not _portal_name_owned:
-		return
-	_portal_name_owned = false
-	_capabilities = {}
-	_interface_versions = {}
-	_session_monitor.portal_owned = false
+	_portal_name_owned = available
+	_session_monitor.portal_owned = available
+	_read_capabilities()
 	_session_monitor.handle_portal_lost()
+	if _backend != backend or _portal_name_owned != available:
+		return
 	capabilities_changed.emit()
+	if not available or _backend != backend or not _portal_name_owned:
+		return
+	_retake_lost_game_mode()
+	if _backend == backend and _portal_name_owned:
+		_session_monitor.resume_after_portal_appeared(_can_monitor_session())
 
 
 ## gamemoded, not the portal, holds GameMode registrations. When it goes away

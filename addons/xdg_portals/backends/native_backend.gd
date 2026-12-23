@@ -220,20 +220,26 @@ func remove_notification(id: String) -> bool:
 
 
 func shutdown() -> void:
-	if _native == null:
-		return
-	_native.disconnect("power_saver_changed", _on_power_saver_changed)
-	_native.disconnect("request_completed", _on_request_completed)
-	_native.disconnect("notification_action_invoked", _on_notification_action_invoked)
-	_native.disconnect("portal_error", _on_portal_error)
-	_native.disconnect("portal_presence_changed", _on_portal_presence_changed)
-	_native.disconnect("game_mode_daemon_presence_changed", _on_game_mode_daemon_presence_changed)
-	_native.disconnect("inhibit_state_changed", _on_inhibit_state_changed)
-	_native.disconnect("session_closed", _on_session_closed)
+	if _native != null:
+		_disconnect_signal(&"power_saver_changed", _on_power_saver_changed)
+		_disconnect_signal(&"request_completed", _on_request_completed)
+		_disconnect_signal(&"notification_action_invoked", _on_notification_action_invoked)
+		_disconnect_signal(&"portal_error", _on_portal_error)
+		_disconnect_signal(&"portal_presence_changed", _on_portal_presence_changed)
+		_disconnect_signal(
+			&"game_mode_daemon_presence_changed", _on_game_mode_daemon_presence_changed
+		)
+		_disconnect_signal(&"inhibit_state_changed", _on_inhibit_state_changed)
+		_disconnect_signal(&"session_closed", _on_session_closed)
+		# Dropping the last reference tears down the worker thread and the private
+		# bus connection in the extension's destructor.
+		_native = null
+	_versions = {}
 
-	# Dropping the last reference tears down the worker thread and the private
-	# bus connection in the extension's destructor.
-	_native = null
+
+func _disconnect_signal(signal_name: StringName, callback: Callable) -> void:
+	if _native.is_connected(signal_name, callback):
+		_native.disconnect(signal_name, callback)
 
 
 func _on_power_saver_changed(enabled: bool) -> void:

@@ -325,6 +325,7 @@ func test_replacing_the_backend_closes_the_session() -> void:
 	portal.set_backend(DesktopServicesMockBackend.new())
 	assert_eq(old.calls_to("close_session")[0]["args"][0], SESSION)
 	assert_false(portal.is_session_monitor_active())
+	_check_create_monitor_reentrancy()
 
 
 func test_version_two_reports_the_screensaver_only() -> void:
@@ -334,3 +335,78 @@ func test_version_two_reports_the_screensaver_only() -> void:
 	mock.emit_inhibit_state(SESSION, true)
 	assert_eq(portal.is_screensaver_active(), true)
 	assert_eq(portal.get_session_state(), Facade.SessionState.UNKNOWN)
+
+
+class _ErroringCreateMonitorMock:
+	extends DesktopServicesMockBackend
+
+	func create_inhibit_monitor(parent_window: String) -> String:
+		var handle := super.create_inhibit_monitor(parent_window)
+		emit_error("Inhibit.CreateMonitor", "create_inhibit_monitor reentrancy")
+		return handle
+
+
+func _check_create_monitor_reentrancy() -> void:
+	# Case 1: Backend swap while create_inhibit_monitor succeeds must not
+	# wedge the replacement backend with the old request handle.
+	var old := _ErroringCreateMonitorMock.new()
+	portal.set_backend(old)
+	var replacement := DesktopServicesMockBackend.new()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal.set_backend(replacement),
+		CONNECT_ONE_SHOT
+	)
+	assert_false(
+		portal.start_session_monitor(),
+		"a start whose backend was replaced mid-call must not report success"
+	)
+	assert_true(
+		portal.start_session_monitor("wayland:replacement"),
+		"the replacement backend can start its own session monitor"
+	)
+	var replacement_calls := replacement.calls_to("create_inhibit_monitor")
+	assert_eq(
+		replacement_calls.size(),
+		1,
+		"the old handle must not block creating a monitor on the replacement backend"
+	)
+
+	# Case 2: Backend swap while create_inhibit_monitor fails must not clear
+	# _wanted on a replacement backend that already started monitoring.
+	var failing_old := _ErroringCreateMonitorMock.new()
+	failing_old.next_request_succeeds = false
+	portal.set_backend(failing_old)
+	var replacement_two := DesktopServicesMockBackend.new()
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			portal.set_backend(replacement_two)
+			assert_true(portal.start_session_monitor("wayland:keep-wanted")),
+		CONNECT_ONE_SHOT
+	)
+	assert_false(portal.start_session_monitor())
+	replacement_two.emit_portal_presence(false)
+	replacement_two.emit_portal_presence(true)
+	assert_eq(
+		replacement_two.calls_to("create_inhibit_monitor").size(),
+		2,
+		"the old failure must not clear _wanted on the replacement monitor"
+	)
+
+	# Case 3: Stopping mid-create on the same backend must abandon the
+	# returned handle so a late response closes the orphan instead of activating.
+	var stopping := _ErroringCreateMonitorMock.new()
+	portal.set_backend(stopping)
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void: portal.stop_session_monitor(),
+		CONNECT_ONE_SHOT
+	)
+	assert_false(portal.start_session_monitor(), "a start stopped mid-call must not report success")
+	stopping.complete_request(
+		"%s1" % stopping.next_handle_prefix, Facade.Response.SUCCESS, {"session_handle": SESSION}
+	)
+	assert_false(portal.is_session_monitor_active(), "the stopped monitor must stay inactive")
+	assert_eq(
+		stopping.calls_to("close_session").size(),
+		1,
+		"a session from a create stopped mid-call must be closed on arrival"
+	)
