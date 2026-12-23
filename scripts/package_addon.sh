@@ -244,6 +244,16 @@ self_test() {
 		echo "A relative --output must resolve from the working directory." >&2
 		exit 1
 	fi
+	# A relative output named '-' is a directory, not Bash's previous-directory shortcut.
+	if ! (
+		cd "$fixture" &&
+			OLDPWD="${work}/elsewhere" SOURCE_DATE_EPOCH=1700000000 \
+				bash scripts/package_addon.sh --layout asset-store --version 1.2.3 --output - >/dev/null &&
+			cd ./- && sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
+	); then
+		echo "A relative --output named '-' must be treated as a directory." >&2
+		exit 1
+	fi
 	mkdir -p "${work}/tree/bin" "${work}/out"
 	printf 'hello\n' > "${work}/tree/bin/readme.txt"
 	printf 'ignore\n' > "${work}/tree/bin/.gdignore"
@@ -388,6 +398,10 @@ if [[ ! "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
 fi
 export SOURCE_DATE_EPOCH
 
+# Prefix relative paths so neither mkdir nor cd interprets them as options or '-'.
+if [[ "$output_dir" != /* ]]; then
+	output_dir="./${output_dir}"
+fi
 output_dir="$(mkdir -p "$output_dir" && cd "$output_dir" && pwd)"
 
 case "$layout" in
