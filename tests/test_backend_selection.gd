@@ -422,19 +422,6 @@ func test_default_backend_never_crashes() -> void:
 	standalone.free()
 
 
-func test_native_shutdown_stops_forwarding_signals() -> void:
-	var backend := DesktopServicesNativeBackend.new()
-	backend._bind(mock)
-	var emissions := capture(backend, "power_saver_changed")
-	mock.emit_power_saver(true)
-	assert_eq(emissions.size(), 1)
-
-	backend.shutdown()
-	backend.shutdown()
-	mock.emit_power_saver(false)
-	assert_eq(emissions.size(), 1, "a retained source cannot signal through a stopped backend")
-
-
 func test_swapping_backend_during_exit_tree_game_mode_release_keeps_replacement_state() -> void:
 	var old := _ErroringUnregisterMock.new()
 	portal.set_backend(old)

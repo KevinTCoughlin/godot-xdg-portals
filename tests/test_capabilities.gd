@@ -310,6 +310,19 @@ func test_native_backend_shutdown_disconnects_signals_and_clears_versions() -> v
 	assert_eq(closed.size(), 1, "session_closed is disconnected on shutdown")
 
 
+func test_native_shutdown_stops_forwarding_signals() -> void:
+	var backend := DesktopServicesNativeBackend.new()
+	backend._bind(mock)
+	var emissions := capture(backend, "power_saver_changed")
+	mock.emit_power_saver(true)
+	assert_eq(emissions.size(), 1)
+
+	backend.shutdown()
+	backend.shutdown()
+	mock.emit_power_saver(false)
+	assert_eq(emissions.size(), 1, "a retained source cannot signal through a stopped backend")
+
+
 class _FakeNativePortal:
 	extends RefCounted
 
