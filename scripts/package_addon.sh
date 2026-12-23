@@ -203,7 +203,23 @@ package_linux() {
 }
 
 self_test() {
-	local work first second third epoch
+	local work first second third epoch option trailing output status
+	local -a args
+	for option in --layout --output --arch --version --revision; do
+		for trailing in '' --help -h; do
+			args=("$option")
+			if [[ -n "$trailing" ]]; then
+				args+=("$trailing")
+			fi
+			status=0
+			output="$(bash "${BASH_SOURCE[0]}" "${args[@]}" 2>&1)" || status=$?
+			if [[ "$status" != 2 || "$output" != "$option requires a value." ]]; then
+				printf 'Expected a missing-value error for %s (got exit %s, output: %s)\n' \
+					"${args[*]}" "$status" "$output" >&2
+				exit 1
+			fi
+		done
+	done
 	work="$(mktemp -d)"
 	_CLEANUP_TMPDIR="$work"
 	trap 'rm -rf "${_CLEANUP_TMPDIR:-}"' EXIT
@@ -288,24 +304,18 @@ revision=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		--layout)
-			layout="${2:-}"
-			shift 2
-			;;
-		--output)
-			output_dir="${2:-}"
-			shift 2
-			;;
-		--arch)
-			arch="${2:-}"
-			shift 2
-			;;
-		--version)
-			version="${2:-}"
-			shift 2
-			;;
-		--revision)
-			revision="${2:-}"
+		--layout | --output | --arch | --version | --revision)
+			if [[ $# -lt 2 || "$2" == --* || "$2" == -h ]]; then
+				printf '%s requires a value.\n' "$1" >&2
+				exit 2
+			fi
+			case "$1" in
+				--layout) layout="$2" ;;
+				--output) output_dir="$2" ;;
+				--arch) arch="$2" ;;
+				--version) version="$2" ;;
+				--revision) revision="$2" ;;
+			esac
 			shift 2
 			;;
 		--self-test)
