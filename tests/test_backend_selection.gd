@@ -261,3 +261,16 @@ func test_default_backend_never_crashes() -> void:
 		assert_ne(standalone.get_unavailable_reason(), "", "an unavailable backend explains itself")
 	Engine.get_main_loop().root.remove_child(standalone)
 	standalone.free()
+
+
+func test_native_shutdown_stops_forwarding_signals() -> void:
+	var backend := DesktopServicesNativeBackend.new()
+	backend._bind(mock)
+	var emissions := capture(backend, "power_saver_changed")
+	mock.emit_power_saver(true)
+	assert_eq(emissions.size(), 1)
+
+	backend.shutdown()
+	backend.shutdown()
+	mock.emit_power_saver(false)
+	assert_eq(emissions.size(), 1, "a retained source cannot signal through a stopped backend")

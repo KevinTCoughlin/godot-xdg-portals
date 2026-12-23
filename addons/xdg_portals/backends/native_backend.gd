@@ -220,6 +220,17 @@ func remove_notification(id: String) -> bool:
 
 
 func shutdown() -> void:
+	if _native == null:
+		return
+	_native.disconnect("power_saver_changed", _on_power_saver_changed)
+	_native.disconnect("request_completed", _on_request_completed)
+	_native.disconnect("notification_action_invoked", _on_notification_action_invoked)
+	_native.disconnect("portal_error", _on_portal_error)
+	_native.disconnect("portal_presence_changed", _on_portal_presence_changed)
+	_native.disconnect("game_mode_daemon_presence_changed", _on_game_mode_daemon_presence_changed)
+	_native.disconnect("inhibit_state_changed", _on_inhibit_state_changed)
+	_native.disconnect("session_closed", _on_session_closed)
+
 	# Dropping the last reference tears down the worker thread and the private
 	# bus connection in the extension's destructor.
 	_native = null
