@@ -128,6 +128,110 @@ func test_exit_tree_allows_a_new_backend() -> void:
 	assert_eq(replacement.calls_to("game_mode_register").size(), 1)
 
 
+func test_swapping_backend_from_monitor_drop_closes_only_the_old_session() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var first := mock
+	var second := DesktopServicesMockBackend.new()
+	var third := DesktopServicesMockBackend.new()
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				portal.set_backend(third),
+		CONNECT_ONE_SHOT
+	)
+	portal.set_backend(second)
+
+	assert_eq(portal.get_backend(), third, "the handler's backend replacement is kept")
+	assert_eq(first.calls_to("close_session").size(), 1, "the old session closes on its owner")
+	assert_eq(second.calls_to("close_session").size(), 0)
+	assert_eq(
+		third.calls_to("close_session").size(),
+		0,
+		"the old session must not be closed on the replacement"
+	)
+	assert_eq(third.calls_to("shutdown").size(), 0, "the replacement stays live")
+
+
+func test_restart_from_inactive_during_backend_swap_targets_replacement() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var old := mock
+	var replacement := DesktopServicesMockBackend.new()
+	var restarted: Array[bool] = []
+	var handler := func(active: bool) -> void:
+		if not active:
+			restarted.append(portal.start_session_monitor("wayland:after-swap"))
+	portal.session_monitor_changed.connect(handler)
+	portal.set_backend(replacement)
+	portal.session_monitor_changed.disconnect(handler)
+
+	assert_eq(restarted, [true], "the handler restarts monitoring on the replacement")
+	assert_eq(
+		old.calls_to("create_inhibit_monitor").size(),
+		1,
+		"the outgoing backend must not receive a new monitor request"
+	)
+	assert_eq(old.calls_to("close_session").size(), 1, "the old session is closed on its backend")
+	var replacement_calls := replacement.calls_to("create_inhibit_monitor")
+	assert_eq(replacement_calls.size(), 1, "the replacement receives the restart")
+	if replacement_calls.size() == 1:
+		assert_eq(replacement_calls[0]["args"][0], "wayland:after-swap")
+		replacement.complete_request(
+			"%s1" % replacement.next_handle_prefix,
+			DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+			{"session_handle": session + "_new"}
+		)
+	assert_true(portal.is_session_monitor_active(), "the replacement monitor activates")
+
+
+func test_restarting_monitor_during_exit_tree_does_not_wedge_reload() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var old := mock
+	var restarted: Array[bool] = []
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active:
+				restarted.append(portal.start_session_monitor()),
+		CONNECT_ONE_SHOT
+	)
+	portal._exit_tree()
+
+	assert_eq(restarted, [false], "cannot start a monitor while leaving the tree")
+	assert_eq(
+		old.calls_to("create_inhibit_monitor").size(),
+		1,
+		"the shut-down backend must not receive a new monitor request"
+	)
+	assert_eq(old.calls_to("close_session").size(), 1, "the old session is closed")
+	assert_null(portal._backend, "leaving the tree does not recreate a default backend")
+
+	var replacement := DesktopServicesMockBackend.new()
+	portal.set_backend(replacement)
+	assert_true(portal.start_session_monitor(), "monitoring starts cleanly after reload")
+	assert_eq(
+		replacement.calls_to("create_inhibit_monitor").size(),
+		1,
+		"no dead request from the old backend wedges the monitor"
+	)
+
+
 func test_reentering_the_tree_selects_a_fresh_backend() -> void:
 	# The runner's tree is not live, so add/remove never emit these. Call them
 	# in the order a reparent uses: exit, then enter. `_ready` does not run again.
