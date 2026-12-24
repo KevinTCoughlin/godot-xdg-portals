@@ -8,6 +8,8 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-23
+
 ### Fixed
 
 - **An inhibit sent across a portal restart is no longer left held.** When
@@ -517,7 +519,8 @@ is the first published release.
   `--talk-name=org.freedesktop.portal.Desktop`; no wildcard `--talk-name` and no
   system bus access.
 
-[Unreleased]: https://github.com/KevinTCoughlin/godot-xdg-portals/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/KevinTCoughlin/godot-xdg-portals/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.5.1
 [0.5.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.5.0
 [0.4.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.4.0
 [0.3.0]: https://github.com/KevinTCoughlin/godot-xdg-portals/releases/tag/v0.3.0
