@@ -51,8 +51,8 @@ plugin_version() {
 
 # Print res:// library paths, one per line, unique.
 gdextension_libraries() {
-	grep -o 'res://addons/xdg_portals/[^"]*' \
-		"$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension" | sort -u
+	sed '/^[[:space:]]*;/d' "$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension" |
+		grep -o 'res://addons/xdg_portals/[^"]*' | sort -u
 }
 
 write_deterministic_zip() {
@@ -261,7 +261,10 @@ self_test() {
 	# An Asset Store archive needs a manifest that lists native libraries.
 	manifest="${addon}/xdg_portals.gdextension"
 	rm "$manifest"
-	for variant in missing empty; do
+	for variant in missing empty commented; do
+		if [[ "$variant" == commented ]]; then
+			sed '/res:\/\//s/^/; /' "$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension" > "$manifest"
+		fi
 		if [[ "$variant" == empty ]]; then
 			printf '[configuration]\n' > "$manifest"
 		fi
