@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 Kevin Coughlin
+#
+# SPDX-License-Identifier: MIT
+
+name: Godot 4.9 trial
+
+# Opt-in trial of a Godot 4.9 pre-release. It is not a supported target.
+# Required CI stays on 4.4.1 / 4.7.2 / 4.8; this workflow is a separate,
+# Linux-only lane and is not a required check.
+#
+# Run it from the Actions tab (workflow_dispatch). It does not run on push
+# or pull request. The default engine is 4.9-dev1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: "Godot pre-release tag from godotengine/godot-builds (e.g. 4.9-dev1)"
+        required: false
+        default: "4.9-dev1"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: godot-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    name: Godot ${{ inputs.godot_version }} trial
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GODOT_VERSION: ${{ inputs.godot_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and D-Bus dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential cmake pkg-config libglib2.0-dev dbus
+
+      - name: Install Godot
+        run: |
+          set -euo pipefail
+          ./scripts/install_godot.sh "$GODOT_VERSION" /tmp/godot-bin x86_64
+          sudo mv /tmp/godot-bin /usr/local/bin/godot
+          godot --headless --version
+
+      - name: Run the mock-backed test suite
+        run: ./scripts/run_tests.sh
+
+      - name: Cache godot-cpp checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build-editor/_deps
+          key: godot-cpp-x86_64-editor-${{ hashFiles('CMakeLists.txt') }}
+
+      # The native library stays the 4.4.1 godot-cpp build. This job loads
+      # that library in the trial engine; it does not rebuild against a
+      # newer extension_api.json.
+      - name: Build the editor-target library
+        run: ./scripts/build.sh --target editor
+
+      - name: Run the native smoke test
+        run: ./scripts/run_native_smoke.sh
+
+      # Godot PR #125122 / godot-cpp #2084: a reloaded extension must
+      # initialise from CORE, or the editor can crash at quit. The addon
+      # ships reloadable = false; the script enables reload for this check
+      # only and restores the descriptor afterwards.
+      - name: Headless editor open, reload, and quit
+        run: ./scripts/run_editor_reload.sh
