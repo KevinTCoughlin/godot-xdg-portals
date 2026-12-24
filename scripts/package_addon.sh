@@ -121,7 +121,11 @@ package_asset_store() {
 	local revision="$3"
 	local epoch="$4"
 	local name="godot-xdg-portals-${version}"
-	local stage plugin rel dest
+	local stage plugin rel dest libraries
+	if ! libraries="$(gdextension_libraries)"; then
+		echo "Could not read native library paths from addons/xdg_portals/xdg_portals.gdextension." >&2
+		exit 1
+	fi
 	if [[ -n "$revision" ]]; then
 		name="${name}-${revision}"
 	fi
@@ -136,7 +140,7 @@ package_asset_store() {
 	strip_hidden "$stage"
 	while IFS= read -r rel; do
 		require_file "${stage}/${rel#res://}"
-	done < <(gdextension_libraries)
+	done <<<"$libraries"
 	require_file "${plugin}/plugin.cfg"
 	require_file "${plugin}/LICENSE"
 	require_file "${plugin}/README.md"
@@ -205,7 +209,7 @@ package_linux() {
 }
 
 self_test() {
-	local work first second third epoch option trailing output status fixture addon library
+	local work first second third epoch option trailing output status fixture addon library manifest variant
 	local -a args
 	for option in --layout --output --arch --version --revision; do
 		for trailing in '' --help -h; do
@@ -254,6 +258,24 @@ self_test() {
 		echo "A relative --output named '-' must be treated as a directory." >&2
 		exit 1
 	fi
+	# An Asset Store archive needs a manifest that lists native libraries.
+	manifest="${addon}/xdg_portals.gdextension"
+	rm "$manifest"
+	for variant in missing empty; do
+		if [[ "$variant" == empty ]]; then
+			printf '[configuration]\n' > "$manifest"
+		fi
+		output="${work}/invalid-${variant}"
+		if SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+			--layout asset-store --version 1.2.3 --output "$output" >/dev/null 2>&1; then
+			echo "Asset Store packaging unexpectedly succeeded with a ${variant} library manifest." >&2
+			exit 1
+		fi
+		if [[ -e "${output}/godot-xdg-portals-1.2.3-asset-store.zip" ]]; then
+			echo "Asset Store packaging wrote an archive with a ${variant} library manifest." >&2
+			exit 1
+		fi
+	done
 	mkdir -p "${work}/tree/bin" "${work}/out"
 	printf 'hello\n' > "${work}/tree/bin/readme.txt"
 	printf 'ignore\n' > "${work}/tree/bin/.gdignore"
