@@ -79,7 +79,7 @@ func get_state() -> int:
 
 ## [param can_monitor] is whether the backend can serve a monitor right now.
 func start(parent_window: String, can_monitor: bool) -> bool:
-	if not can_monitor:
+	if not can_monitor or backend == null:
 		return false
 	_wanted = true
 	_parent_window = parent_window
@@ -193,6 +193,9 @@ func resume_after_portal_appeared(can_monitor: bool) -> void:
 
 func _create() -> bool:
 	var owner := backend
+	if owner == null:
+		_wanted = false
+		return false
 	_epoch += 1
 	var epoch := _epoch
 	var handle: String = owner.create_inhibit_monitor(_parent_window)

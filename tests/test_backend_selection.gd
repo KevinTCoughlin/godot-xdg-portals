@@ -694,6 +694,7 @@ func test_close_session_reentrancy_guards_stop_and_exit_tree() -> void:
 				% use_stop
 			)
 		)
+	_check_start_during_close_session_drop()
 
 
 func test_swapping_backend_during_session_closed_and_query_end_skips_stale_followups() -> void:
@@ -745,4 +746,91 @@ func test_swapping_backend_during_session_closed_and_query_end_skips_stale_follo
 		third.calls_to("inhibit_query_end_response").size(),
 		0,
 		"QUERY_END from the old backend must not be acknowledged on the replacement backend"
+	)
+
+
+func _check_start_during_close_session_drop() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+
+	# Case 1: set_backend() calls drop() -> close_session() while _backend is
+	# still the outgoing backend and _session_monitor.backend is already null.
+	var old := _ErroringCloseSessionMock.new()
+	portal.set_backend(old)
+	assert_true(portal.start_session_monitor())
+	old.complete_request(
+		"%s1" % old.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var replacement := DesktopServicesMockBackend.new()
+	var during_swap: Array[bool] = []
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			during_swap.append(portal.start_session_monitor("wayland:during-swap")),
+		CONNECT_ONE_SHOT
+	)
+
+	portal.set_backend(replacement)
+
+	assert_eq(
+		during_swap,
+		[false],
+		"start_session_monitor during drop's close_session must fail cleanly without crashing"
+	)
+	assert_eq(portal.get_backend(), replacement)
+	assert_eq(
+		old.calls_to("create_inhibit_monitor").size(),
+		1,
+		"outgoing backend must not receive a new monitor request during drop"
+	)
+	assert_eq(replacement.calls_to("create_inhibit_monitor").size(), 0)
+	replacement.emit_portal_presence(false)
+	replacement.emit_portal_presence(true)
+	assert_eq(
+		replacement.calls_to("create_inhibit_monitor").size(),
+		0,
+		"a refused start during drop must not leak _wanted onto the replacement backend"
+	)
+	assert_true(
+		portal.start_session_monitor("wayland:after-swap"),
+		"monitoring still starts cleanly on the replacement backend"
+	)
+
+	# Case 2: _exit_tree() calls drop() -> close_session() with the same gap.
+	var exiting := _ErroringCloseSessionMock.new()
+	portal.set_backend(exiting)
+	assert_true(portal.start_session_monitor())
+	exiting.complete_request(
+		"%s1" % exiting.next_handle_prefix,
+		DesktopServicesTestCase.FACADE_SCRIPT.Response.SUCCESS,
+		{"session_handle": session}
+	)
+	var during_exit: Array[bool] = []
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			during_exit.append(portal.start_session_monitor("wayland:during-exit")),
+		CONNECT_ONE_SHOT
+	)
+
+	portal._exit_tree()
+
+	assert_eq(
+		during_exit,
+		[false],
+		"start_session_monitor during _exit_tree drop must fail cleanly without crashing"
+	)
+	assert_eq(
+		exiting.calls_to("create_inhibit_monitor").size(),
+		1,
+		"outgoing backend must not receive a new monitor request during _exit_tree"
+	)
+	assert_null(portal._backend, "_exit_tree still clears the backend")
+	var reloaded := DesktopServicesMockBackend.new()
+	portal.set_backend(reloaded)
+	reloaded.emit_portal_presence(false)
+	reloaded.emit_portal_presence(true)
+	assert_eq(
+		reloaded.calls_to("create_inhibit_monitor").size(),
+		0,
+		"a refused start during _exit_tree must not leak _wanted after reload"
 	)
