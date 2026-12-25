@@ -116,8 +116,12 @@ note, and a false one is worse than none.
 4.8-stable is the production engine. 4.4.1 stays in the required lane because
 the native library is built against that godot-cpp tag and must still load
 there. 4.7.2, the previous production engine, is required on the same jobs: the
-mock suite, the native smoke test and the sanitizer smoke. The opt-in preview workflow is retired. No preview
-newer than 4.8-stable is published; when one is, that is where it belongs.
+mock suite, the native smoke test and the sanitizer smoke. Godot 4.9-dev1 is a
+separate workflow, **Godot 4.9 trial**. Start it from the Actions tab. It does
+not run on a pull request. A failure in that workflow does not fail the
+required checks, and it is not a promise of 4.9 support. The trial also opens
+the headless editor, reloads the GDExtension, and quits, which is the
+early-init path from godotengine/godot#125122.
 
 ## House rules
 

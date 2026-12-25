@@ -8,6 +8,15 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in Linux trial workflow **Godot 4.9 trial**. Start it from the Actions
+  tab; it defaults to Godot 4.9-dev1. It runs the mock suite, the native smoke
+  test, and a headless editor open/reload/quit check for GDExtension early-init
+  (godotengine/godot#125122, godot-cpp#2084). Required CI stays on 4.4.1, 4.7.2
+  and 4.8. A trial failure does not fail those checks. 4.9 is not a supported
+  target.
+
 ## [0.5.1] — 2026-12-23
 
 ### Fixed
