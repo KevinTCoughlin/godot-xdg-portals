@@ -52,13 +52,29 @@ plugin_version() {
 # Print res:// library paths, one per line, unique.
 gdextension_libraries() {
 	awk '
+		/^[[:space:]]*(;.*)?$/ { next }
 		/^[[:space:]]*\[/ {
 			libraries = /^[[:space:]]*\[libraries\][[:space:]]*(;.*)?$/
 			next
 		}
-		libraries && /^[[:space:]]*[^;=[:space:]]+[[:space:]]*=[[:space:]]*"res:\/\/addons\/xdg_portals\/[^"]+"/ {
+		libraries {
+			if ($0 !~ /^[[:space:]]*[^;=[:space:]]+[[:space:]]*=[[:space:]]*"res:\/\/addons\/xdg_portals\/[^"]+"[[:space:]]*(;.*)?$/) {
+				invalid = 1
+				exit 1
+			}
 			split($0, parts, /"/)
-			print parts[2]
+			path = parts[2]
+			if (path ~ /(^|\/)\.\.(\/|$)/ || path ~ /\/$/) {
+				invalid = 1
+				exit 1
+			}
+			print path
+			count++
+		}
+		END {
+			if (invalid || count == 0) {
+				exit 1
+			}
 		}
 	' "$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension" | sort -u
 }
@@ -217,7 +233,7 @@ package_linux() {
 }
 
 self_test() {
-	local work first second third epoch option trailing output status fixture addon library manifest variant
+	local work first second third epoch option trailing output status fixture addon library manifest variant err_output
 	local -a args
 	for option in --layout --output --arch --version --revision; do
 		for trailing in '' --help -h; do
@@ -269,7 +285,13 @@ self_test() {
 	# An Asset Store archive needs a manifest that lists native libraries.
 	manifest="${addon}/xdg_portals.gdextension"
 	rm "$manifest"
-	for variant in missing empty commented wrong_section; do
+	for variant in missing empty commented wrong_section outside_path traversal; do
+		if [[ "$variant" == traversal ]]; then
+			printf '[libraries]\nlinux.editor.x86_64 = "res://addons/xdg_portals/bin/../plugin.cfg"\n' > "$manifest"
+		fi
+		if [[ "$variant" == outside_path ]]; then
+			printf '[libraries]\nlinux.editor.x86_64 = "res://addons/xdg_portals/bin/libxdg_portals.linux.editor.x86_64.so"\nmacos.extra = "res://outside/libxdg_portals.dylib"\n' > "$manifest"
+		fi
 		if [[ "$variant" == wrong_section ]]; then
 			sed 's/^\[libraries\]$/[other]/' "$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension" > "$manifest"
 		fi
@@ -280,9 +302,15 @@ self_test() {
 			printf '[configuration]\n' > "$manifest"
 		fi
 		output="${work}/invalid-${variant}"
-		if SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
-			--layout asset-store --version 1.2.3 --output "$output" >/dev/null 2>&1; then
+		status=0
+		err_output="$(SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+			--layout asset-store --version 1.2.3 --output "$output" 2>&1)" || status=$?
+		if [[ "$status" -eq 0 ]]; then
 			echo "Asset Store packaging unexpectedly succeeded with a ${variant} library manifest." >&2
+			exit 1
+		fi
+		if [[ "$err_output" != *"Could not read native library paths from addons/xdg_portals/xdg_portals.gdextension."* ]]; then
+			printf 'Expected a manifest error for %s (got: %s)\n' "$variant" "$err_output" >&2
 			exit 1
 		fi
 		if [[ -e "${output}/godot-xdg-portals-1.2.3-asset-store.zip" ]]; then
