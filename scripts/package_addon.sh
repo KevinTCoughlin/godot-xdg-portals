@@ -40,7 +40,7 @@ usage() {
 
 plugin_version() {
 	local version
-	version="$(sed -n 's/^version="\([0-9][0-9.]*\)"$/\1/p' \
+	version="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9.]*\)"[[:space:]]*$/\1/p' \
 		"$REPO_ROOT/addons/xdg_portals/plugin.cfg")"
 	if [[ -z "$version" ]]; then
 		echo "Could not read version= from addons/xdg_portals/plugin.cfg." >&2
@@ -259,14 +259,16 @@ self_test() {
 	mkdir -p "${fixture}/scripts" "${addon}/bin" "${work}/elsewhere/dist"
 	cp "${BASH_SOURCE[0]}" "${fixture}/scripts/package_addon.sh"
 	cp "$REPO_ROOT/"{README.md,LICENSE,CHANGELOG.md,THIRD_PARTY_NOTICES.md} "$fixture/"
-	cp "$REPO_ROOT/addons/xdg_portals/"{plugin.cfg,xdg_portals.gdextension} "$addon/"
+	cp "$REPO_ROOT/addons/xdg_portals/"xdg_portals.gdextension "$addon/"
+	# Godot accepts whitespace around the assignment in plugin.cfg.
+	printf '[plugin]\nversion = "1.2.3"\n' > "${addon}/plugin.cfg"
 	while IFS= read -r library; do
 		touch "${fixture}/${library#res://}"
 	done < <(gdextension_libraries)
 	if ! (
 		cd "$fixture" &&
 			CDPATH="${work}/elsewhere" SOURCE_DATE_EPOCH=1700000000 \
-				bash scripts/package_addon.sh --layout asset-store --version 1.2.3 --output dist >/dev/null &&
+				bash scripts/package_addon.sh --layout asset-store --output dist >/dev/null &&
 			cd dist && sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
 	); then
 		echo "A relative --output must resolve from the working directory." >&2
