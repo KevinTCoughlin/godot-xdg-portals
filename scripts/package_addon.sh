@@ -40,7 +40,7 @@ usage() {
 
 plugin_version() {
 	local version
-	version="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9.]*\)"[[:space:]]*$/\1/p' \
+	version="$(sed -En 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9][0-9.]*)"[[:space:]]*(;.*)?$/\1/p' \
 		"$REPO_ROOT/addons/xdg_portals/plugin.cfg")"
 	if [[ -z "$version" ]]; then
 		echo "Could not read version= from addons/xdg_portals/plugin.cfg." >&2
@@ -260,8 +260,8 @@ self_test() {
 	cp "${BASH_SOURCE[0]}" "${fixture}/scripts/package_addon.sh"
 	cp "$REPO_ROOT/"{README.md,LICENSE,CHANGELOG.md,THIRD_PARTY_NOTICES.md} "$fixture/"
 	cp "$REPO_ROOT/addons/xdg_portals/"xdg_portals.gdextension "$addon/"
-	# Godot accepts whitespace around the assignment in plugin.cfg.
-	printf '[plugin]\nversion = "1.2.3"\n' > "${addon}/plugin.cfg"
+	# Godot accepts whitespace and trailing semicolon comments in plugin.cfg.
+	printf '[plugin]\nversion = "1.2.3" ; fixture version\n' > "${addon}/plugin.cfg"
 	while IFS= read -r library; do
 		touch "${fixture}/${library#res://}"
 	done < <(gdextension_libraries)
@@ -271,7 +271,7 @@ self_test() {
 				bash scripts/package_addon.sh --layout asset-store --output dist >/dev/null &&
 			cd dist && sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
 	); then
-		echo "A relative --output must resolve from the working directory." >&2
+		echo "Expected a package in the relative output directory using the plugin.cfg version." >&2
 		exit 1
 	fi
 	# A relative output named '-' is a directory, not Bash's previous-directory shortcut.
