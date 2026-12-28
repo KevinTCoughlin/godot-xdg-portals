@@ -40,8 +40,16 @@ usage() {
 
 plugin_version() {
 	local version
-	version="$(sed -En 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9][0-9.]*)"[[:space:]]*(;.*)?$/\1/p' \
-		"$REPO_ROOT/addons/xdg_portals/plugin.cfg")"
+	version="$(awk '
+		/^[[:space:]]*\[/ {
+			plugin = /^[[:space:]]*\[plugin\][[:space:]]*(;.*)?$/
+			next
+		}
+		plugin && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[0-9][0-9.]*"[[:space:]]*(;.*)?$/ {
+			split($0, parts, /"/)
+			print parts[2]
+		}
+	' "$REPO_ROOT/addons/xdg_portals/plugin.cfg")"
 	if [[ -z "$version" ]]; then
 		echo "Could not read version= from addons/xdg_portals/plugin.cfg." >&2
 		exit 1
@@ -260,8 +268,9 @@ self_test() {
 	cp "${BASH_SOURCE[0]}" "${fixture}/scripts/package_addon.sh"
 	cp "$REPO_ROOT/"{README.md,LICENSE,CHANGELOG.md,THIRD_PARTY_NOTICES.md} "$fixture/"
 	cp "$REPO_ROOT/addons/xdg_portals/"xdg_portals.gdextension "$addon/"
-	# Godot accepts whitespace and trailing semicolon comments in plugin.cfg.
-	printf '[plugin]\nversion = "1.2.3" ; fixture version\n' > "${addon}/plugin.cfg"
+	# Only [plugin] supplies the addon version, even when another section has a version key.
+	# Keep coverage for whitespace and trailing semicolon comments in plugin.cfg.
+	printf '[metadata]\nversion="9.8.7"\n[plugin]\nversion = "1.2.3" ; fixture version\n[compatibility]\nversion="4.5.6"\n' > "${addon}/plugin.cfg"
 	while IFS= read -r library; do
 		touch "${fixture}/${library#res://}"
 	done < <(gdextension_libraries)
