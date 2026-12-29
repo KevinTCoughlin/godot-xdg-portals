@@ -191,6 +191,7 @@ var _game_mode_unanswered_pids: Dictionary = {}
 ## would fail, or start a daemon the user stopped. Backends that never emit
 ## [signal DesktopServicesBackend.game_mode_daemon_presence_changed] leave this true.
 var _game_mode_daemon_present: bool = true
+var _game_mode_daemon_gen: int = 0
 ## Set when [method _exit_tree] drops the backend. [method _ready] runs only
 ## once, so a later [method _enter_tree] (plugin reload, reparent) selects again.
 var _restore_on_enter: bool = false
@@ -420,10 +421,11 @@ func request_game_mode(pid: int = 0) -> bool:
 	if _game_mode_pids.has(resolved):
 		return true
 	var backend := _backend
+	var daemon_gen := _game_mode_daemon_gen
 	# A hold gamemoded dropped is asked for now, not when the daemon returns.
 	_game_mode_lost_pids.erase(resolved)
 	var result: int = backend.game_mode_register(resolved)
-	if _backend != backend:
+	if _backend != backend or _game_mode_daemon_gen != daemon_gen:
 		return false
 	if result == DesktopServicesBackend.GAME_MODE_UNANSWERED:
 		_game_mode_unanswered_pids[resolved] = true
@@ -431,12 +433,9 @@ func request_game_mode(pid: int = 0) -> bool:
 	var unanswered: bool = _game_mode_unanswered_pids.has(resolved)
 	_game_mode_unanswered_pids.erase(resolved)
 	if result != 0:
-		# Refused as a duplicate of the late registration: that one is ours.
-		if (
-			not unanswered
-			or query_game_mode(resolved) != GameModeStatus.REGISTERED
-			or _backend != backend
-		):
+		# A duplicate refusal after an unanswered call claims our late registration.
+		var dup := unanswered and query_game_mode(resolved) == GameModeStatus.REGISTERED
+		if not dup or _backend != backend or _game_mode_daemon_gen != daemon_gen:
 			return false
 	_game_mode_pids[resolved] = true
 	return true
@@ -760,16 +759,13 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 		_game_mode_lost_pids.clear()
 
 
-## Registers again every hold [code]gamemoded[/code] dropped. Left for later
-## while the portal cannot be reached, or while no new daemon has appeared. A
-## pid the new daemon rejects is dropped and reported: the hold is not there,
-## and repeating the call would not change that.
+## Re-registers holds dropped by [code]gamemoded[/code] once it and the portal
+## are reachable. A pid the new daemon rejects is dropped and reported.
 func _retake_lost_game_mode() -> void:
 	var backend := _backend
-	# Keep each retry pending until it is attempted: an error handler can
-	# release a later pid or replace/exit the backend while this loop is running.
+	# Retry only still-pending pids in case a handler mutates state mid-loop.
 	for pid: int in _game_mode_lost_pids.keys():
-		if _backend != backend or not _game_mode_daemon_present:
+		if _backend != backend or not _game_mode_daemon_present or not _portal_name_owned:
 			return
 		if not has_capability(Capability.GAME_MODE):
 			return
@@ -777,6 +773,10 @@ func _retake_lost_game_mode() -> void:
 			continue
 		if not request_game_mode(pid):
 			if _backend != backend or not _game_mode_daemon_present:
+				return
+			if not _portal_name_owned or not has_capability(Capability.GAME_MODE):
+				if not _game_mode_unanswered_pids.has(pid) and not _game_mode_pids.has(pid):
+					_game_mode_lost_pids[pid] = true
 				return
 			portal_error.emit(
 				"GameMode.RegisterGame",
@@ -898,6 +898,7 @@ func _on_game_mode_daemon_presence_changed(available: bool) -> void:
 	if available:
 		_retake_lost_game_mode()
 		return
+	_game_mode_daemon_gen += 1
 	for pid: int in _game_mode_pids.keys():
 		_game_mode_lost_pids[pid] = true
 	_game_mode_pids.clear()
