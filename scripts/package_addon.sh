@@ -321,6 +321,16 @@ self_test() {
 		echo "A relative --output named '-' must be treated as a directory." >&2
 		exit 1
 	fi
+	# Command substitution must preserve a trailing newline in the output path.
+	output="${work}/dist"$'\n'
+	if ! (
+		SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+			--layout asset-store --output "$output" >/dev/null &&
+			cd "$output" && sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
+	); then
+		echo "Expected the package in the directory ending in a newline." >&2
+		exit 1
+	fi
 	# An Asset Store archive needs a manifest that lists native libraries.
 	manifest="${addon}/xdg_portals.gdextension"
 	rm "$manifest"
@@ -535,7 +545,9 @@ export SOURCE_DATE_EPOCH
 if [[ "$output_dir" != /* ]]; then
 	output_dir="./${output_dir}"
 fi
-output_dir="$(mkdir -p "$output_dir" && cd "$output_dir" && pwd)"
+# Keep trailing newlines in directory names through command substitution.
+output_dir="$(mkdir -p "$output_dir" && cd "$output_dir" && printf '%s/' "$PWD")"
+output_dir="${output_dir%/}"
 
 case "$layout" in
 	asset-store)
