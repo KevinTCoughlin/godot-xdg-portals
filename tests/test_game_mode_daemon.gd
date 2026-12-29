@@ -6,6 +6,8 @@ extends DesktopServicesTestCase
 ## GameMode holds across a gamemoded restart. The daemon, not the portal,
 ## holds registrations, so a new daemon instance has to be given them again.
 
+const Facade := DesktopServicesTestCase.FACADE_SCRIPT
+
 
 func test_daemon_restart_takes_the_hold_again() -> void:
 	assert_true(portal.request_game_mode(4242))
@@ -499,3 +501,91 @@ func test_reentrant_unanswered_does_not_overlap_with_active_hold() -> void:
 		"claimed hold must clear unanswered tracking so release does not leave a phantom hold"
 	)
 	assert_eq(query_reentrant.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_failed_duplicate_check_with_unknown_status_keeps_unanswered_pid() -> void:
+	# Case 1: QueryStatus returns UNKNOWN after a rejected retry of an unanswered call.
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(85))
+	mock.next_game_mode_result = -1
+	mock.next_game_mode_status = Facade.GameModeStatus.UNKNOWN
+	assert_false(portal.request_game_mode(85))
+	mock.next_game_mode_result = 0
+	mock.clear_calls()
+	assert_true(
+		portal.release_game_mode(85),
+		"an UNKNOWN status must keep the unanswered pid so release can still unregister it"
+	)
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+
+	# Case 2: portal disappears mid-retry so query_game_mode returns UNKNOWN locally.
+	var dropping := _PresenceChangingRegisterMock.new()
+	portal.set_backend(dropping)
+	dropping.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(86))
+	dropping.next_game_mode_result = -1
+	dropping.on_register = func(_pid: int) -> void:
+		dropping.on_register = Callable()
+		dropping.emit_portal_presence(false)
+	assert_false(portal.request_game_mode(86))
+	dropping.next_game_mode_result = 0
+	dropping.emit_portal_presence(true)
+	dropping.clear_calls()
+	assert_true(
+		portal.release_game_mode(86),
+		"portal loss during retry must keep the unanswered pid for release once portal returns"
+	)
+	assert_eq(dropping.calls_to("game_mode_unregister").size(), 1)
+
+	# Case 3: NOT_REGISTERED and ACTIVE_FOR_OTHERS still clear the unanswered pid.
+	for definitive_status: int in [
+		Facade.GameModeStatus.NOT_REGISTERED, Facade.GameModeStatus.ACTIVE_FOR_OTHERS
+	]:
+		var clear_mock := DesktopServicesMockBackend.new()
+		portal.set_backend(clear_mock)
+		clear_mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+		assert_false(portal.request_game_mode(87))
+		clear_mock.next_game_mode_result = -1
+		clear_mock.next_game_mode_status = definitive_status
+		assert_false(portal.request_game_mode(87))
+		clear_mock.next_game_mode_result = 0
+		clear_mock.clear_calls()
+		assert_false(portal.release_game_mode(87))
+		assert_eq(clear_mock.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 4: daemon exit during QueryStatus returning UNKNOWN does not restore it.
+	var exiting := _PresenceChangingRegisterMock.new()
+	portal.set_backend(exiting)
+	exiting.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(88))
+	exiting.next_game_mode_result = -1
+	exiting.next_game_mode_status = Facade.GameModeStatus.UNKNOWN
+	exiting.on_query = func(_pid: int) -> void:
+		exiting.on_query = Callable()
+		exiting.emit_game_mode_daemon_presence(false)
+	assert_false(portal.request_game_mode(88))
+	exiting.next_game_mode_result = 0
+	exiting.clear_calls()
+	assert_false(portal.release_game_mode(88))
+	assert_eq(exiting.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 5: reentrant request succeeding during QueryStatus returning UNKNOWN stays disjoint.
+	var overlap := _PresenceChangingRegisterMock.new()
+	portal.set_backend(overlap)
+	overlap.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(89))
+	overlap.next_game_mode_result = -1
+	overlap.next_game_mode_status = Facade.GameModeStatus.UNKNOWN
+	overlap.on_query = func(pid: int) -> void:
+		overlap.on_query = Callable()
+		overlap.next_game_mode_result = 0
+		assert_true(portal.request_game_mode(pid))
+		overlap.next_game_mode_result = -1
+	assert_false(portal.request_game_mode(89))
+	overlap.next_game_mode_result = 0
+	overlap.clear_calls()
+	assert_true(portal.release_game_mode(89))
+	assert_eq(overlap.calls_to("game_mode_unregister").size(), 1)
+	overlap.clear_calls()
+	assert_false(portal.release_game_mode(89))
+	assert_eq(overlap.calls_to("game_mode_unregister").size(), 0)

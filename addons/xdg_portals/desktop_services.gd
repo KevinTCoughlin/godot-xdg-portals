@@ -402,16 +402,13 @@ func query_game_mode(pid: int = 0) -> GameModeStatus:
 			return GameModeStatus.UNKNOWN
 
 
-## Asks GameMode to apply its optimisations to [param pid] ([code]0[/code] for
-## this process). Returns [code]false[/code] when the request did not succeed.
-##
-## Idempotent while held: skips [code]RegisterGame[/code] (duplicates return
-## [code]-1[/code]) and returns [code]true[/code]. Unheld rejections return
-## [code]false[/code] with no hold; [method query_game_mode] tells them apart.
-## Holds release on tree exit or [method set_backend] and retake when daemon
-## presence is observable after [code]gamemoded[/code] restarts. Unanswered
-## calls return [code]false[/code] yet may register it: [method release_game_mode]
-## unregisters it, and a later duplicate refusal claims it if registered.
+## Asks GameMode to optimise [param pid] ([code]0[/code] for this process).
+## Returns [code]false[/code] on failure. Idempotent while held (skips duplicate
+## [code]RegisterGame[/code]). Unheld rejections leave no hold; use
+## [method query_game_mode] to inspect. Holds release on exit or
+## [method set_backend] and retake after [code]gamemoded[/code] restarts when
+## observable. Unanswered calls return [code]false[/code] yet remain tracked so
+## [method release_game_mode] unregisters them and a retry can claim or keep them.
 func request_game_mode(pid: int = 0) -> bool:
 	if not has_capability(Capability.GAME_MODE):
 		return false
@@ -431,11 +428,14 @@ func request_game_mode(pid: int = 0) -> bool:
 		return false
 	var unanswered := _game_mode_unanswered_pids.erase(resolved)
 	if result != 0:
-		# A duplicate refusal after an unanswered call claims our late registration.
-		var dup := unanswered and query_game_mode(resolved) == GameModeStatus.REGISTERED
-		if not dup or _backend != backend or _game_mode_daemon_gen != daemon_gen:
+		# Claim a late registration when confirmed, or keep it unanswered if UNKNOWN.
+		var status := query_game_mode(resolved) if unanswered else GameModeStatus.NOT_REGISTERED
+		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
+		if not same or status != GameModeStatus.REGISTERED:
+			var unknown := unanswered and status == GameModeStatus.UNKNOWN
+			if unknown and same and _game_mode_daemon_present and not _game_mode_pids.has(resolved):
+				_game_mode_unanswered_pids[resolved] = true
 			return false
-		# A reentrant call during query_game_mode may have re-added resolved.
 		_game_mode_unanswered_pids.erase(resolved)
 	_game_mode_pids[resolved] = true
 	return true
