@@ -206,3 +206,122 @@ func test_swapping_or_exiting_during_retake_does_not_emit_stale_failure_error() 
 		1,
 		"exiting the tree during retake must not emit a stale retake failure error"
 	)
+
+
+class _PresenceChangingRegisterMock:
+	extends DesktopServicesMockBackend
+
+	var on_register: Callable = Callable()
+	var on_query: Callable = Callable()
+
+	func game_mode_register(pid: int) -> int:
+		var result := super.game_mode_register(pid)
+		if on_register.is_valid():
+			on_register.call(pid)
+		return result
+
+	func game_mode_query_status(pid: int) -> int:
+		var status := super.game_mode_query_status(pid)
+		if on_query.is_valid():
+			on_query.call(pid)
+		return status
+
+
+func test_daemon_loss_or_restart_during_register_does_not_record_stale_hold() -> void:
+	# Case 1: daemon exits while RegisterGame returns 0.
+	var exiting := _PresenceChangingRegisterMock.new()
+	exiting.on_register = func(_pid: int) -> void: exiting.emit_game_mode_daemon_presence(false)
+	portal.set_backend(exiting)
+	assert_false(
+		portal.request_game_mode(4242),
+		"a registration on a daemon that vanished mid-call must not report success"
+	)
+	exiting.clear_calls()
+	assert_false(
+		portal.release_game_mode(4242),
+		"a hold dropped with the daemon must not be recorded as active"
+	)
+	assert_eq(exiting.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 2: daemon exits while RegisterGame returns GAME_MODE_UNANSWERED.
+	var unanswered := _PresenceChangingRegisterMock.new()
+	unanswered.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	unanswered.on_register = func(_pid: int) -> void:
+		unanswered.emit_game_mode_daemon_presence(false)
+	portal.set_backend(unanswered)
+	assert_false(portal.request_game_mode(4343))
+	unanswered.next_game_mode_result = 0
+	unanswered.clear_calls()
+	assert_false(
+		portal.release_game_mode(4343),
+		"an unanswered registration on a vanished daemon must not survive daemon exit"
+	)
+	assert_eq(unanswered.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 3: full daemon restart (false then true) while RegisterGame returns 0.
+	var restarting := _PresenceChangingRegisterMock.new()
+	restarting.on_register = func(_pid: int) -> void:
+		restarting.emit_game_mode_daemon_presence(false)
+		restarting.emit_game_mode_daemon_presence(true)
+	portal.set_backend(restarting)
+	assert_false(
+		portal.request_game_mode(4444),
+		"a registration belonging to the pre-restart daemon must not report success"
+	)
+	restarting.clear_calls()
+	assert_false(
+		portal.release_game_mode(4444), "the new daemon must not inherit a pre-restart registration"
+	)
+	assert_eq(restarting.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 4: daemon exits during duplicate-claim query after an unanswered call.
+	var query_exit := _PresenceChangingRegisterMock.new()
+	query_exit.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	portal.set_backend(query_exit)
+	assert_false(portal.request_game_mode(4545))
+	query_exit.next_game_mode_result = -1
+	query_exit.next_game_mode_status = (
+		DesktopServicesTestCase.FACADE_SCRIPT.GameModeStatus.REGISTERED
+	)
+	query_exit.on_query = func(_pid: int) -> void: query_exit.emit_game_mode_daemon_presence(false)
+	assert_false(
+		portal.request_game_mode(4545),
+		"a duplicate claim on a daemon that vanished during query must not succeed"
+	)
+	query_exit.clear_calls()
+	assert_false(portal.release_game_mode(4545))
+	assert_eq(query_exit.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_portal_loss_during_retake_keeps_lost_hold_and_skips_stale_error() -> void:
+	var dropping := _PresenceChangingRegisterMock.new()
+	portal.set_backend(dropping)
+	assert_true(portal.request_game_mode(4242))
+	assert_true(portal.request_game_mode(4343))
+	dropping.emit_game_mode_daemon_presence(false)
+	dropping.clear_calls()
+
+	var errors := capture(portal, "portal_error")
+	dropping.next_game_mode_result = -1
+	dropping.on_register = func(pid: int) -> void:
+		if pid == 4242:
+			dropping.emit_portal_presence(false)
+	dropping.emit_game_mode_daemon_presence(true)
+
+	assert_eq(
+		errors.size(),
+		0,
+		"portal disappearance during retake must not emit a stale retake failure error"
+	)
+	dropping.on_register = Callable()
+	dropping.next_game_mode_result = 0
+	dropping.clear_calls()
+	dropping.emit_portal_presence(true)
+
+	var retaken: Array = dropping.calls_to("game_mode_register").map(
+		func(call: Dictionary) -> int: return call["args"][0]
+	)
+	retaken.sort()
+	assert_eq(retaken, [4242, 4343], "both lost holds must be retaken once the portal returns")
+	assert_true(portal.release_game_mode(4242))
+	assert_true(portal.release_game_mode(4343))
