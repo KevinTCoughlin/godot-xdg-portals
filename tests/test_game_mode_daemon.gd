@@ -447,3 +447,55 @@ func test_failed_release_does_not_shadow_reentrant_unanswered_request() -> void:
 		"must not keep a phantom hold in _game_mode_pids after releasing the unanswered request"
 	)
 	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_reentrant_unanswered_does_not_overlap_with_active_hold() -> void:
+	# Case 1: reentrant request_game_mode succeeds while outer call returns UNANSWERED.
+	var overlap := _PresenceChangingRegisterMock.new()
+	portal.set_backend(overlap)
+	var entered := [false]
+	overlap.on_register = func(pid: int) -> void:
+		if not entered[0]:
+			entered[0] = true
+			overlap.next_game_mode_result = 0
+			assert_true(portal.request_game_mode(pid))
+			overlap.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	overlap.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(83))
+	overlap.on_register = Callable()
+	overlap.next_game_mode_result = 0
+	overlap.clear_calls()
+	assert_true(portal.release_game_mode(83), "single release clears the active hold")
+	assert_eq(overlap.calls_to("game_mode_unregister").size(), 1)
+	overlap.clear_calls()
+	assert_false(
+		portal.release_game_mode(83),
+		"unanswered tracking must not leave a phantom hold in _game_mode_pids"
+	)
+	assert_eq(overlap.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 2: duplicate-claim query reentrantly records UNANSWERED before outer claims hold.
+	var query_reentrant := _PresenceChangingRegisterMock.new()
+	portal.set_backend(query_reentrant)
+	query_reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(84))
+	query_reentrant.next_game_mode_result = -1
+	query_reentrant.next_game_mode_status = (
+		DesktopServicesTestCase.FACADE_SCRIPT.GameModeStatus.REGISTERED
+	)
+	query_reentrant.on_query = func(pid: int) -> void:
+		query_reentrant.on_query = Callable()
+		query_reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+		assert_false(portal.request_game_mode(pid))
+		query_reentrant.next_game_mode_result = -1
+	assert_true(portal.request_game_mode(84))
+	query_reentrant.next_game_mode_result = 0
+	query_reentrant.clear_calls()
+	assert_true(portal.release_game_mode(84), "single release clears the claimed hold")
+	assert_eq(query_reentrant.calls_to("game_mode_unregister").size(), 1)
+	query_reentrant.clear_calls()
+	assert_false(
+		portal.release_game_mode(84),
+		"claimed hold must clear unanswered tracking so release does not leave a phantom hold"
+	)
+	assert_eq(query_reentrant.calls_to("game_mode_unregister").size(), 0)
