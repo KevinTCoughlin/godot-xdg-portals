@@ -341,10 +341,10 @@ private:
 	void emit_portal_presence(bool p_available);
 	void emit_game_mode_daemon_presence(bool p_available);
 
-	// `p_epoch_at_start` is `power_saver_epoch` from before a read was issued,
-	// when that read's result is applied later and not in bus order. The
-	// default applies unconditionally, which is correct for a signal and for
-	// a reply handled on the worker before the next message.
+	// `p_epoch_at_start` is `power_saver_epoch` from before a read was issued.
+	// A change signal handled while that read was in flight is newer, so the
+	// reply is dropped. The default applies unconditionally, which is correct
+	// for a signal.
 	void apply_power_saver(bool p_enabled, bool p_from_signal,
 			std::uint64_t p_epoch_at_start = UINT64_MAX);
 	void refresh_power_saver_async();

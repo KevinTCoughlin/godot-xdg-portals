@@ -8,6 +8,14 @@ Before 1.0 the public API may change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A power-saver re-read no longer overwrites a newer change signal.** After
+  a slow portal startup the first read times out and the client asks again.
+  That reply was applied even when a `PropertiesChanged` had already reported
+  a newer state, so the game kept the old mode. The re-read is dropped when a
+  signal won the race, the same way the startup read already was.
+
 ### Added
 
 - Opt-in Linux trial workflow **Godot 4.9 trial**. Start it from the Actions

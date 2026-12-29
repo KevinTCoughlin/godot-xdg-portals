@@ -528,11 +528,14 @@ func _check_stale_power_read() -> void:
 
 
 ## The portal took longer than the client's timeout to answer its first
-## property read. Change notifications must still be delivered, and the state
-## must become known.
+## property read. The follow-up read then emits power-saver disabled and
+## replies enabled. Change notifications must still be delivered, and the
+## stale reply must not overwrite the notified state.
 func _check_slow_start() -> void:
 	var changed: bool = await _portal.power_saver_changed
-	_expect(true, "power_saver_changed arrived despite the slow start")
+	_expect(
+		changed == false, "power_saver_changed arrived despite the slow start, got %s" % [changed]
+	)
 	_portal.refresh_capabilities()
 	_expect(
 		_portal.has_capability(_portal.Capability.POWER_PROFILE_MONITOR),

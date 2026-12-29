@@ -39,7 +39,7 @@ started when a pass leaves the name unowned:
 | --- | --- | --- |
 | `default` | behaves. | Everything below. |
 | `immediate` | sends `Response` the instant the method returns, and has GameMode active for another process. | Everything below; no `Response` is lost to a late subscription. |
-| `slow-start` | stalls 2.5 s on its first property read, past the client's timeout. | `power_saver_changed` still arrives, and capabilities are discovered. |
+| `slow-start` | stalls 2.5 s on its first property read, past the client's timeout. The follow-up power-saver `Get` emits disabled and replies enabled. | `power_saver_changed` still arrives, capabilities are discovered, and the cached state stays disabled. The reply must not overwrite the signal. |
 | `restart` | exits after answering `OpenURI` without sending its `Response`, and is started again. | The pending request completes with `OTHER`, and an inhibition granted before the exit completes again with `OTHER`, both after `capabilities_changed`. Capabilities are refreshed against the new instance; signals and requests work there. |
 | `activation` | exits after answering `OpenURI`, and is started again by the bus when the client sends `Inhibit` to the unowned name. | The client reports that `Inhibit` lost (`OTHER`) when the new owner appears, and closes it there: the new instance received the call and granted it, and nothing is left held. |
 | `gamemode-restart` | also owns `com.feralinteractive.GameMode`, and after the first `RegisterGame` gives the name up, forgets every pid, and takes it again. | The facade sees the daemon go and come back, and registers its hold with the new instance: `query_game_mode()` says `registered`, and the release reaches it. |

@@ -147,6 +147,13 @@ struct PropertyRead {
 	std::size_t index = 0;
 };
 
+// Carried on an async power-saver Get so the reply can be dropped when a
+// PropertiesChanged arrived after the call was issued.
+struct PowerSaverRead {
+	XdgPortalNative *self = nullptr;
+	std::uint64_t epoch = 0;
+};
+
 // Whether a failed property read is the portal's own answer that the property
 // does not exist — worth caching — rather than a timeout or a missing service.
 bool is_definitive_absence(const GError *p_error) {
@@ -1779,10 +1786,10 @@ void XdgPortalNative::apply_power_saver(bool p_enabled, bool p_from_signal, std:
 	bool emit = false;
 	{
 		const std::scoped_lock guard(state_mutex);
-		// A startup read is applied after read_properties() returns, so a
-		// PropertiesChanged handled on the worker in that window is newer than
-		// the value in hand. Overwriting it stuck the game on the stale mode
-		// until the next change, which may not come for the rest of the session.
+		// A read is issued, then applied when the reply arrives. A
+		// PropertiesChanged handled in that window is newer than the value in
+		// hand. Overwriting it stuck the game on the stale mode until the next
+		// change, which may not come for the rest of the session.
 		if (!p_from_signal && p_epoch_at_start != UINT64_MAX && p_epoch_at_start != power_saver_epoch) {
 			return;
 		}
@@ -1806,14 +1813,23 @@ void XdgPortalNative::apply_power_saver(bool p_enabled, bool p_from_signal, std:
 void XdgPortalNative::refresh_power_saver_async() {
 	// Runs on the worker, so the reply is dispatched there. `this` outlives the
 	// call: teardown cancels it and drains the reply before anything is freed.
+	// The epoch is snapshotted now: a change signal handled before the reply
+	// must win, including when the startup read timed out and this is the
+	// first answer.
+	std::uint64_t epoch = 0;
+	{
+		const std::scoped_lock guard(state_mutex);
+		epoch = power_saver_epoch;
+	}
 	g_dbus_connection_call(connection, PORTAL_BUS_NAME, PORTAL_OBJECT_PATH, IFACE_PROPERTIES, "Get",
 			g_variant_new("(ss)", IFACE_POWER_PROFILE_MONITOR, PROP_POWER_SAVER_ENABLED),
 			G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, SYNC_CALL_TIMEOUT_MS, cancellable,
-			&XdgPortalNative::on_power_saver_read, this);
+			&XdgPortalNative::on_power_saver_read, new PowerSaverRead{ this, epoch });
 }
 
 void XdgPortalNative::on_power_saver_read(GObject *p_source, GAsyncResult *p_result, gpointer p_user_data) {
-	auto *self = static_cast<XdgPortalNative *>(p_user_data);
+	const std::unique_ptr<PowerSaverRead> read(static_cast<PowerSaverRead *>(p_user_data));
+	XdgPortalNative *self = read->self;
 	GError *error = nullptr;
 	GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(p_source), p_result, &error);
 	if (reply == nullptr) {
@@ -1825,7 +1841,7 @@ void XdgPortalNative::on_power_saver_read(GObject *p_source, GAsyncResult *p_res
 	g_variant_get(reply, "(v)", &value);
 	if (value != nullptr) {
 		if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) && !self->shutting_down.load()) {
-			self->apply_power_saver(g_variant_get_boolean(value), false);
+			self->apply_power_saver(g_variant_get_boolean(value), false, read->epoch);
 		}
 		g_variant_unref(value);
 	}
