@@ -107,6 +107,8 @@ latest = calendar.timegm((2107, 12, 31, 23, 59, 58))
 stamp = time.gmtime(max(earliest, min(epoch, latest)))[:6]
 files = []
 for path in root.rglob("*"):
+    if path.is_symlink():
+        raise SystemExit(f"Refusing to package symlink: {path.relative_to(root).as_posix()}")
     if not path.is_file():
         continue
     rel = path.relative_to(root).as_posix()
@@ -339,6 +341,31 @@ self_test() {
 			exit 1
 		fi
 	done
+	# Packaging must refuse symlinks rather than dereferencing files outside the addon tree.
+	cp "$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension" "$manifest"
+	ln -s "${work}/elsewhere/dist" "${addon}/bin/outside-dir-link"
+	output="${work}/symlink-dir"
+	status=0
+	err_output="$(SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+		--layout asset-store --version 1.2.3 --output "$output" 2>&1)" || status=$?
+	rm "${addon}/bin/outside-dir-link"
+	if [[ "$status" -eq 0 || "$err_output" != *"Refusing to package symlink:"* || -e "${output}/godot-xdg-portals-1.2.3-asset-store.zip" ]]; then
+		printf 'Expected directory symlink packaging to fail without writing output (got exit %s, output: %s)\n' \
+			"$status" "$err_output" >&2
+		exit 1
+	fi
+	printf 'secret\n' > "${work}/outside-secret.txt"
+	ln -s "${work}/outside-secret.txt" "${addon}/bin/outside-file-link.so"
+	output="${work}/symlink-file"
+	status=0
+	err_output="$(SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+		--layout asset-store --version 1.2.3 --output "$output" 2>&1)" || status=$?
+	rm "${addon}/bin/outside-file-link.so"
+	if [[ "$status" -eq 0 || "$err_output" != *"Refusing to package symlink:"* || -e "${output}/godot-xdg-portals-1.2.3-asset-store.zip" ]]; then
+		printf 'Expected file symlink packaging to fail without writing output (got exit %s, output: %s)\n' \
+			"$status" "$err_output" >&2
+		exit 1
+	fi
 	mkdir -p "${work}/tree/bin" "${work}/out"
 	printf 'hello\n' > "${work}/tree/bin/readme.txt"
 	printf 'ignore\n' > "${work}/tree/bin/.gdignore"
