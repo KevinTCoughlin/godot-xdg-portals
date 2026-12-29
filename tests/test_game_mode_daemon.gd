@@ -363,3 +363,25 @@ func test_daemon_restart_during_failed_unregister_does_not_restore_hold() -> voi
 		1,
 		"a request after the restart must register with the new daemon"
 	)
+
+
+func test_daemon_restart_during_failed_unanswered_unregister_does_not_restore() -> void:
+	var restarting := _PresenceChangingRegisterMock.new()
+	restarting.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	portal.set_backend(restarting)
+	assert_false(portal.request_game_mode(4747))
+
+	restarting.next_game_mode_result = -1
+	restarting.on_unregister = func(_pid: int) -> void:
+		restarting.emit_game_mode_daemon_presence(false)
+		restarting.emit_game_mode_daemon_presence(true)
+
+	assert_false(portal.release_game_mode(4747))
+	restarting.on_unregister = Callable()
+	restarting.next_game_mode_result = 0
+	restarting.clear_calls()
+	assert_false(
+		portal.release_game_mode(4747),
+		"a pre-restart failed unanswered unregister must not be restored on the new daemon"
+	)
+	assert_eq(restarting.calls_to("game_mode_unregister").size(), 0)

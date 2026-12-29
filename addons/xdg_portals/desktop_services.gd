@@ -452,19 +452,16 @@ func release_game_mode(pid: int = 0) -> bool:
 		return true
 	if not has_capability(Capability.GAME_MODE):
 		return false
+	# Drop first so a reentrant swap cannot unregister twice or clear the new hold.
+	var was_unanswered := _game_mode_unanswered_pids.erase(resolved)
+	if not was_unanswered and not _game_mode_pids.erase(resolved):
+		return false
 	var backend := _backend
 	var daemon_gen := _game_mode_daemon_gen
-	if _game_mode_unanswered_pids.has(resolved):
-		_game_mode_unanswered_pids.erase(resolved)
-		return backend.game_mode_unregister(resolved) == 0
-	if not _game_mode_pids.has(resolved):
-		return false
-	# Drop first so a reentrant swap cannot unregister twice or clear the new hold.
-	_game_mode_pids.erase(resolved)
 	if backend.game_mode_unregister(resolved) != 0:
 		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
-		if same and _game_mode_daemon_present:
-			_game_mode_pids[resolved] = true
+		if same and _game_mode_daemon_present and not _game_mode_pids.has(resolved):
+			(_game_mode_unanswered_pids if was_unanswered else _game_mode_pids)[resolved] = true
 		return false
 	return true
 

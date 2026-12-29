@@ -258,6 +258,29 @@ func test_unanswered_request_is_released_on_exit() -> void:
 	assert_eq(mock.calls_to("game_mode_unregister").size(), 1, "the late registration goes too")
 
 
+func test_release_unanswered_failure_keeps_tracking_for_retry_and_exit() -> void:
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(80))
+	mock.next_game_mode_result = -1
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(80), "failed unregister returns false")
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+	# A failed unregister must keep tracking the unanswered pid so a later
+	# release or exit can retry unregistering the possible late registration.
+	mock.next_game_mode_result = 0
+	assert_true(portal.release_game_mode(80), "retry unregisters the unanswered pid")
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 2)
+	# Also verify exit retries after a failed release.
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(81))
+	mock.next_game_mode_result = -1
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(81))
+	mock.next_game_mode_result = 0
+	portal._exit_tree()
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 2, "exit retries the failed release")
+
+
 func test_daemon_exit_forgets_an_unanswered_request() -> void:
 	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
 	assert_false(portal.request_game_mode(79))
