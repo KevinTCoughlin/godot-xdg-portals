@@ -447,3 +447,65 @@ func test_failed_release_does_not_shadow_reentrant_unanswered_request() -> void:
 		"must not keep a phantom hold in _game_mode_pids after releasing the unanswered request"
 	)
 	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_unanswered_register_does_not_overlap_reentrant_hold() -> void:
+	var reentrant := _PresenceChangingRegisterMock.new()
+	portal.set_backend(reentrant)
+	var registered := [false]
+	reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	reentrant.on_register = func(pid: int) -> void:
+		if not registered[0]:
+			registered[0] = true
+			reentrant.next_game_mode_result = 0
+			assert_true(portal.request_game_mode(pid))
+			reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+
+	assert_false(
+		portal.request_game_mode(83),
+		"the unanswered outer register call still returns false"
+	)
+	assert_true(registered[0], "precondition: reentrant request succeeded")
+
+	# A single release must clear all tracking for pid 83 so a follow-up request
+	# hits the bus and a second release does not unregister twice.
+	reentrant.on_register = Callable()
+	reentrant.next_game_mode_result = 0
+	reentrant.clear_calls()
+	assert_true(portal.release_game_mode(83), "single release clears the active hold")
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 1)
+	reentrant.clear_calls()
+	assert_false(portal.release_game_mode(83), "must not keep a phantom hold for pid 83")
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 0)
+	reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(
+		portal.request_game_mode(83),
+		"follow-up request must reach the bus rather than return true from a stale hold"
+	)
+	assert_eq(reentrant.calls_to("game_mode_register").size(), 1)
+
+
+func test_duplicate_claim_clears_reentrant_unanswered_entry() -> void:
+	var reentrant := _PresenceChangingRegisterMock.new()
+	portal.set_backend(reentrant)
+	reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(84))
+
+	reentrant.next_game_mode_result = -1
+	reentrant.next_game_mode_status = (
+		DesktopServicesTestCase.FACADE_SCRIPT.GameModeStatus.REGISTERED
+	)
+	reentrant.on_query = func(pid: int) -> void:
+		reentrant.on_query = Callable()
+		reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+		assert_false(portal.request_game_mode(pid))
+		reentrant.next_game_mode_result = -1
+
+	assert_true(portal.request_game_mode(84), "duplicate refusal claims the late registration")
+	reentrant.next_game_mode_result = 0
+	reentrant.clear_calls()
+	assert_true(portal.release_game_mode(84), "single release clears the claimed hold")
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 1)
+	reentrant.clear_calls()
+	assert_false(portal.release_game_mode(84), "must not keep pid 84 tracked after release")
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 0)
