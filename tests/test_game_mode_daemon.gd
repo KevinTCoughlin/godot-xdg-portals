@@ -212,12 +212,19 @@ class _PresenceChangingRegisterMock:
 	extends DesktopServicesMockBackend
 
 	var on_register: Callable = Callable()
+	var on_unregister: Callable = Callable()
 	var on_query: Callable = Callable()
 
 	func game_mode_register(pid: int) -> int:
 		var result := super.game_mode_register(pid)
 		if on_register.is_valid():
 			on_register.call(pid)
+		return result
+
+	func game_mode_unregister(pid: int) -> int:
+		var result := super.game_mode_unregister(pid)
+		if on_unregister.is_valid():
+			on_unregister.call(pid)
 		return result
 
 	func game_mode_query_status(pid: int) -> int:
@@ -325,3 +332,34 @@ func test_portal_loss_during_retake_keeps_lost_hold_and_skips_stale_error() -> v
 	assert_eq(retaken, [4242, 4343], "both lost holds must be retaken once the portal returns")
 	assert_true(portal.release_game_mode(4242))
 	assert_true(portal.release_game_mode(4343))
+
+
+func test_daemon_restart_during_failed_unregister_does_not_restore_hold() -> void:
+	var restarting := _PresenceChangingRegisterMock.new()
+	portal.set_backend(restarting)
+	assert_true(portal.request_game_mode(4646))
+
+	restarting.next_game_mode_result = -1
+	restarting.on_unregister = func(_pid: int) -> void:
+		restarting.emit_game_mode_daemon_presence(false)
+		restarting.emit_game_mode_daemon_presence(true)
+
+	assert_false(
+		portal.release_game_mode(4646),
+		"a failed unregister across a daemon restart must return false"
+	)
+
+	restarting.on_unregister = Callable()
+	restarting.next_game_mode_result = 0
+	restarting.clear_calls()
+	assert_false(
+		portal.release_game_mode(4646),
+		"the new daemon must not inherit a hold restored after a pre-restart unregister failed"
+	)
+	assert_eq(restarting.calls_to("game_mode_unregister").size(), 0)
+	assert_true(portal.request_game_mode(4646))
+	assert_eq(
+		restarting.calls_to("game_mode_register").size(),
+		1,
+		"a request after the restart must register with the new daemon"
+	)
