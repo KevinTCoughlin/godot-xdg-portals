@@ -283,12 +283,22 @@ self_test() {
 		echo "Expected a package in the relative output directory using the plugin.cfg version." >&2
 		exit 1
 	fi
+	# An explicit empty override must not fall back to plugin.cfg.
+	output="${work}/empty-version"
+	status=0
+	err_output="$(SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+		--layout asset-store --version '' --output "$output" 2>&1)" || status=$?
+	if [[ "$status" != 2 || "$err_output" != "Version '' is not MAJOR.MINOR.PATCH." || -e "$output" ]]; then
+		printf 'Expected an empty version override to fail without writing output (got exit %s, output: %s)\n' \
+			"$status" "$err_output" >&2
+		exit 1
+	fi
 	# A relative output named '-' is a directory, not Bash's previous-directory shortcut.
 	if ! (
 		cd "$fixture" &&
 			OLDPWD="${work}/elsewhere" SOURCE_DATE_EPOCH=1700000000 \
-				bash scripts/package_addon.sh --layout asset-store --version 1.2.3 --output - >/dev/null &&
-			cd ./- && sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
+				bash scripts/package_addon.sh --layout asset-store --version 2.3.4 --output - >/dev/null &&
+			cd ./- && sha256sum --check godot-xdg-portals-2.3.4-asset-store.zip.sha256
 	); then
 		echo "A relative --output named '-' must be treated as a directory." >&2
 		exit 1
@@ -406,6 +416,7 @@ layout=""
 output_dir=""
 arch=""
 version=""
+version_override=false
 revision=""
 
 while [[ $# -gt 0 ]]; do
@@ -419,7 +430,7 @@ while [[ $# -gt 0 ]]; do
 				--layout) layout="$2" ;;
 				--output) output_dir="$2" ;;
 				--arch) arch="$2" ;;
-				--version) version="$2" ;;
+				--version) version="$2"; version_override=true ;;
 				--revision) revision="$2" ;;
 			esac
 			shift 2
@@ -452,7 +463,7 @@ if [[ -z "$output_dir" ]]; then
 	echo "--output is required." >&2
 	exit 2
 fi
-if [[ -z "$version" ]]; then
+if [[ "$version_override" == false ]]; then
 	version="$(plugin_version)"
 fi
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
