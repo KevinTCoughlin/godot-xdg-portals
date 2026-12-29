@@ -428,7 +428,8 @@ func request_game_mode(pid: int = 0) -> bool:
 	if _backend != backend or _game_mode_daemon_gen != daemon_gen:
 		return false
 	if result == DesktopServicesBackend.GAME_MODE_UNANSWERED:
-		_game_mode_unanswered_pids[resolved] = true
+		if not _game_mode_pids.has(resolved):
+			_game_mode_unanswered_pids[resolved] = true
 		return false
 	var unanswered: bool = _game_mode_unanswered_pids.has(resolved)
 	_game_mode_unanswered_pids.erase(resolved)
@@ -437,6 +438,8 @@ func request_game_mode(pid: int = 0) -> bool:
 		var dup := unanswered and query_game_mode(resolved) == GameModeStatus.REGISTERED
 		if not dup or _backend != backend or _game_mode_daemon_gen != daemon_gen:
 			return false
+		# A reentrant call during query_game_mode may have re-added resolved.
+		_game_mode_unanswered_pids.erase(resolved)
 	_game_mode_pids[resolved] = true
 	return true
 
