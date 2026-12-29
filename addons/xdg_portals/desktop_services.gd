@@ -175,23 +175,16 @@ const _PRIORITY_NAMES: PackedStringArray = ["low", "normal", "high", "urgent"]
 var _backend: DesktopServicesBackend = null
 var _capabilities: Dictionary = {}
 var _interface_versions: Dictionary = {}
-## Pids registered by [method request_game_mode] and not yet released, so
-## leaving the tree or swapping backends can release them.
+## Held GameMode pids, released on exit or backend swap.
 var _game_mode_pids: Dictionary = {}
-## Pids held by [method request_game_mode] whose registration [code]gamemoded[/code]
-## dropped when it went away. They are registered again when a daemon is back
-## and the portal can be reached, unless they are released first.
+## Held pids dropped when [code]gamemoded[/code] exited; retaken when it returns.
 var _game_mode_lost_pids: Dictionary = {}
-## Pids whose [code]RegisterGame[/code] got no answer in time. The portal may
-## have registered them anyway, for instance once gamemoded had started, so
-## [method release_game_mode] still unregisters them.
+## Unanswered [code]RegisterGame[/code] pids; still unregistered on release.
 var _game_mode_unanswered_pids: Dictionary = {}
-## False after the backend reports [code]gamemoded[/code] gone, until it reports
-## a new instance. Lost holds wait for that instance: registering them earlier
-## would fail, or start a daemon the user stopped. Backends that never emit
-## [signal DesktopServicesBackend.game_mode_daemon_presence_changed] leave this true.
+## False after [code]gamemoded[/code] exits until a new instance appears.
 var _game_mode_daemon_present: bool = true
 var _game_mode_daemon_gen: int = 0
+var _game_mode_release_gen: Dictionary = {}
 ## Set when [method _exit_tree] drops the backend. [method _ready] runs only
 ## once, so a later [method _enter_tree] (plugin reload, reparent) selects again.
 var _restore_on_enter: bool = false
@@ -442,9 +435,8 @@ func request_game_mode(pid: int = 0) -> bool:
 
 
 ## Releases a registration made with [method request_game_mode]. Returns
-## [code]false[/code] without calling [code]UnregisterGame[/code] when nothing
-## is held for [param pid] (unanswered requests are still unregistered). A hold
-## [code]gamemoded[/code] dropped on exit is released locally.
+## [code]false[/code] if unheld (unanswered requests are still unregistered).
+## A hold [code]gamemoded[/code] dropped on exit is released locally.
 func release_game_mode(pid: int = 0) -> bool:
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_lost_pids.erase(resolved):
@@ -457,12 +449,15 @@ func release_game_mode(pid: int = 0) -> bool:
 		return false
 	var backend := _backend
 	var daemon_gen := _game_mode_daemon_gen
+	var release_gen := int(_game_mode_release_gen.get(resolved, 0))
 	if backend.game_mode_unregister(resolved) != 0:
-		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
+		var gen_ok := int(_game_mode_release_gen.get(resolved, 0)) == release_gen
+		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen and gen_ok
 		var held := _game_mode_pids.has(resolved) or _game_mode_unanswered_pids.has(resolved)
 		if same and _game_mode_daemon_present and not held:
 			(_game_mode_unanswered_pids if was_unanswered else _game_mode_pids)[resolved] = true
 		return false
+	_game_mode_release_gen[resolved] = int(_game_mode_release_gen.get(resolved, 0)) + 1
 	return true
 
 
@@ -754,6 +749,7 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 		_game_mode_pids.clear()
 		_game_mode_unanswered_pids.clear()
 		_game_mode_lost_pids.clear()
+		_game_mode_release_gen.clear()
 
 
 ## Re-registers holds dropped by [code]gamemoded[/code] once it and the portal

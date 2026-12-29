@@ -499,3 +499,52 @@ func test_reentrant_unanswered_does_not_overlap_with_active_hold() -> void:
 		"claimed hold must clear unanswered tracking so release does not leave a phantom hold"
 	)
 	assert_eq(query_reentrant.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_failed_release_does_not_restore_after_reentrant_release() -> void:
+	# Case 1: active hold failed unregister after reentrant request + release succeeded.
+	var reentrant := _PresenceChangingRegisterMock.new()
+	portal.set_backend(reentrant)
+	assert_true(portal.request_game_mode(85))
+	reentrant.next_game_mode_result = -1
+	reentrant.on_unregister = func(pid: int) -> void:
+		reentrant.on_unregister = Callable()
+		reentrant.next_game_mode_result = 0
+		assert_true(portal.request_game_mode(pid))
+		assert_true(portal.release_game_mode(pid))
+		reentrant.next_game_mode_result = -1
+	assert_false(portal.release_game_mode(85), "outer failed unregister returns false")
+	reentrant.next_game_mode_result = 0
+	reentrant.clear_calls()
+	assert_false(
+		portal.release_game_mode(85),
+		"must not restore a stale hold after a newer release already succeeded"
+	)
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 0)
+	assert_true(portal.request_game_mode(85))
+	assert_eq(
+		reentrant.calls_to("game_mode_register").size(),
+		1,
+		"follow-up request must register again instead of hitting a phantom hold"
+	)
+
+	# Case 2: unrelated pid released reentrantly must not block restoring this pid.
+	var other := _PresenceChangingRegisterMock.new()
+	portal.set_backend(other)
+	assert_true(portal.request_game_mode(86))
+	assert_true(portal.request_game_mode(87))
+	other.next_game_mode_result = -1
+	other.on_unregister = func(pid: int) -> void:
+		if pid == 86:
+			other.on_unregister = Callable()
+			other.next_game_mode_result = 0
+			assert_true(portal.release_game_mode(87))
+			other.next_game_mode_result = -1
+	assert_false(portal.release_game_mode(86))
+	other.next_game_mode_result = 0
+	other.clear_calls()
+	assert_true(
+		portal.release_game_mode(86),
+		"releasing an unrelated pid must still let the failed release restore pid 86"
+	)
+	assert_eq(other.calls_to("game_mode_unregister").size(), 1)
