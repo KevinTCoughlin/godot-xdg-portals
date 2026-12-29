@@ -442,10 +442,9 @@ func request_game_mode(pid: int = 0) -> bool:
 
 
 ## Releases a registration made with [method request_game_mode]. Returns
-## [code]false[/code] without calling [code]UnregisterGame[/code] when this
-## facade holds nothing for [param pid] (except an unanswered request, which is
-## still unregistered). A hold [code]gamemoded[/code] dropped on exit is
-## released locally without a bus call.
+## [code]false[/code] without calling [code]UnregisterGame[/code] when nothing
+## is held for [param pid] (unanswered requests are still unregistered). A hold
+## [code]gamemoded[/code] dropped on exit is released locally.
 func release_game_mode(pid: int = 0) -> bool:
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_lost_pids.erase(resolved):
@@ -460,7 +459,8 @@ func release_game_mode(pid: int = 0) -> bool:
 	var daemon_gen := _game_mode_daemon_gen
 	if backend.game_mode_unregister(resolved) != 0:
 		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
-		if same and _game_mode_daemon_present and not _game_mode_pids.has(resolved):
+		var held := _game_mode_pids.has(resolved) or _game_mode_unanswered_pids.has(resolved)
+		if same and _game_mode_daemon_present and not held:
 			(_game_mode_unanswered_pids if was_unanswered else _game_mode_pids)[resolved] = true
 		return false
 	return true

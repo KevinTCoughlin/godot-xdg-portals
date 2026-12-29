@@ -411,3 +411,39 @@ func test_daemon_restart_during_retake_skips_stale_error() -> void:
 		0,
 		"a daemon restart (false then true) during retake must not emit a stale retake error"
 	)
+
+
+func test_failed_release_does_not_shadow_reentrant_unanswered_request() -> void:
+	var reentrant := _PresenceChangingRegisterMock.new()
+	portal.set_backend(reentrant)
+	assert_true(portal.request_game_mode(82))
+
+	reentrant.next_game_mode_result = -1
+	reentrant.on_unregister = func(pid: int) -> void:
+		reentrant.on_unregister = Callable()
+		reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+		assert_false(portal.request_game_mode(pid))
+		reentrant.next_game_mode_result = -1
+
+	assert_false(portal.release_game_mode(82), "failed unregister returns false")
+
+	# The reentrant request left pid 82 unanswered, not actively held:
+	# a follow-up request must hit the bus rather than return true locally,
+	# and a single successful release must clear all tracking for pid 82.
+	reentrant.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	reentrant.clear_calls()
+	assert_false(
+		portal.request_game_mode(82),
+		"must not shadow the reentrant unanswered request with a restored hold"
+	)
+	assert_eq(reentrant.calls_to("game_mode_register").size(), 1)
+	reentrant.next_game_mode_result = 0
+	reentrant.clear_calls()
+	assert_true(portal.release_game_mode(82), "single release clears the unanswered request")
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 1)
+	reentrant.clear_calls()
+	assert_false(
+		portal.release_game_mode(82),
+		"must not keep a phantom hold in _game_mode_pids after releasing the unanswered request"
+	)
+	assert_eq(reentrant.calls_to("game_mode_unregister").size(), 0)
