@@ -448,22 +448,22 @@ func request_game_mode(pid: int = 0) -> bool:
 ## released locally without a bus call.
 func release_game_mode(pid: int = 0) -> bool:
 	var resolved: int = _resolve_pid(pid)
-	if _game_mode_lost_pids.has(resolved):
-		_game_mode_lost_pids.erase(resolved)
+	if _game_mode_lost_pids.erase(resolved):
 		return true
 	if not has_capability(Capability.GAME_MODE):
 		return false
 	var backend := _backend
+	var daemon_gen := _game_mode_daemon_gen
 	if _game_mode_unanswered_pids.has(resolved):
 		_game_mode_unanswered_pids.erase(resolved)
 		return backend.game_mode_unregister(resolved) == 0
 	if not _game_mode_pids.has(resolved):
 		return false
-	# Drop before calling out so a reentrant swap neither unregisters twice nor
-	# clears the replacement backend's hold on return.
+	# Drop first so a reentrant swap cannot unregister twice or clear the new hold.
 	_game_mode_pids.erase(resolved)
 	if backend.game_mode_unregister(resolved) != 0:
-		if _backend == backend and _game_mode_daemon_present:
+		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
+		if same and _game_mode_daemon_present:
 			_game_mode_pids[resolved] = true
 		return false
 	return true
