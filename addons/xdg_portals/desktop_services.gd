@@ -198,11 +198,9 @@ var _restore_on_enter: bool = false
 ## True while [method _exit_tree] is announcing teardown, so signal handlers
 ## cannot lazily instantiate a fresh default backend during exit.
 var _exiting_tree: bool = false
-## False after the portal bus name loses its owner, until a new one appears.
-## Backends that never emit [signal DesktopServicesBackend.portal_presence_changed]
-## leave this true. While it is false, cached capabilities are empty so calls
-## fail locally instead of blocking on an unowned, activatable name.
+## False while the portal bus name is unowned; capabilities stay empty so calls fail locally.
 var _portal_name_owned: bool = true
+var _portal_presence_gen: int = 0
 var _session_monitor := DesktopServicesSessionMonitor.new()
 
 
@@ -756,32 +754,33 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 		_game_mode_lost_pids.clear()
 
 
-## Re-registers holds dropped by [code]gamemoded[/code] once it and the portal
-## are reachable. A pid the new daemon rejects is dropped and reported.
+## Re-registers holds dropped by [code]gamemoded[/code] once it and the portal are reachable.
 func _retake_lost_game_mode() -> void:
 	var backend := _backend
 	var daemon_gen := _game_mode_daemon_gen
-	# Retry only still-pending pids in case a handler mutates state mid-loop.
+	var portal_gen := _portal_presence_gen
 	for pid: int in _game_mode_lost_pids.keys():
-		var stale := _backend != backend or _game_mode_daemon_gen != daemon_gen
-		if stale or not _game_mode_daemon_present or not _portal_name_owned:
+		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
+		if not same or _portal_presence_gen != portal_gen or not _game_mode_daemon_present:
 			return
-		if not has_capability(Capability.GAME_MODE):
+		if not _portal_name_owned or not has_capability(Capability.GAME_MODE):
 			return
-		if not _game_mode_lost_pids.has(pid):
+		if not _game_mode_lost_pids.has(pid) or request_game_mode(pid):
 			continue
-		if not request_game_mode(pid):
-			stale = _backend != backend or _game_mode_daemon_gen != daemon_gen
-			if stale or not _game_mode_daemon_present:
-				return
-			if not _portal_name_owned or not has_capability(Capability.GAME_MODE):
-				if not _game_mode_unanswered_pids.has(pid) and not _game_mode_pids.has(pid):
-					_game_mode_lost_pids[pid] = true
-				return
-			portal_error.emit(
-				"GameMode.RegisterGame",
-				"Could not register pid %d with GameMode again after gamemoded restarted." % pid
-			)
+		same = _backend == backend and _game_mode_daemon_gen == daemon_gen
+		if not same or not _game_mode_daemon_present:
+			return
+		var portal_changed := _portal_presence_gen != portal_gen
+		if portal_changed or not _portal_name_owned or not has_capability(Capability.GAME_MODE):
+			if not _game_mode_unanswered_pids.has(pid) and not _game_mode_pids.has(pid):
+				_game_mode_lost_pids[pid] = true
+				if portal_changed and _portal_name_owned and has_capability(Capability.GAME_MODE):
+					_retake_lost_game_mode()
+			return
+		portal_error.emit(
+			"GameMode.RegisterGame",
+			"Could not register pid %d with GameMode again after gamemoded restarted." % pid
+		)
 
 
 func _can_monitor_session() -> bool:
@@ -876,6 +875,7 @@ func _on_portal_presence_changed(available: bool) -> void:
 	var backend := _backend
 	if not available and not _portal_name_owned:
 		return
+	_portal_presence_gen += 1
 	_portal_name_owned = available
 	_session_monitor.portal_owned = available
 	_read_capabilities()

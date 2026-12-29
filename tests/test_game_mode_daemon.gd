@@ -589,3 +589,102 @@ func test_failed_duplicate_check_with_unknown_status_keeps_unanswered_pid() -> v
 	overlap.clear_calls()
 	assert_false(portal.release_game_mode(89))
 	assert_eq(overlap.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_portal_restart_during_retake_keeps_hold_and_skips_stale_error() -> void:
+	# Case 1: portal restarts (false then true) while RegisterGame returns -1.
+	var restarting := _PresenceChangingRegisterMock.new()
+	portal.set_backend(restarting)
+	assert_true(portal.request_game_mode(4242))
+	assert_true(portal.request_game_mode(4343))
+	restarting.emit_game_mode_daemon_presence(false)
+	restarting.clear_calls()
+
+	var errors := capture(portal, "portal_error")
+	var restarted := [false]
+	restarting.on_register = func(pid: int) -> void:
+		if pid == 4242 and not restarted[0]:
+			restarted[0] = true
+			restarting.next_game_mode_result = 0
+			restarting.emit_portal_presence(false)
+			restarting.emit_portal_presence(true)
+	restarting.next_game_mode_result = -1
+	restarting.emit_game_mode_daemon_presence(true)
+
+	assert_true(restarted[0], "precondition: portal restarted mid-retake")
+	assert_eq(errors.size(), 0, "portal restart during retake must not emit a stale error")
+	restarting.clear_calls()
+	assert_true(portal.release_game_mode(4242), "4242 must be retaken after portal restart")
+	assert_true(portal.release_game_mode(4343), "4343 must be retaken after portal restart")
+	assert_eq(restarting.calls_to("game_mode_unregister").size(), 2)
+
+	# Case 2: gapless portal replacement (true only) while RegisterGame returns -1.
+	var gapless := _PresenceChangingRegisterMock.new()
+	portal.set_backend(gapless)
+	assert_true(portal.request_game_mode(4444))
+	assert_true(portal.request_game_mode(4545))
+	gapless.emit_game_mode_daemon_presence(false)
+	gapless.clear_calls()
+
+	errors.clear()
+	restarted[0] = false
+	gapless.on_register = func(pid: int) -> void:
+		if pid == 4444 and not restarted[0]:
+			restarted[0] = true
+			gapless.next_game_mode_result = 0
+			gapless.emit_portal_presence(true)
+	gapless.next_game_mode_result = -1
+	gapless.emit_game_mode_daemon_presence(true)
+
+	assert_true(restarted[0], "precondition: portal replaced mid-retake")
+	assert_eq(errors.size(), 0, "gapless portal replacement must not emit a stale error")
+	gapless.clear_calls()
+	assert_true(portal.release_game_mode(4444), "4444 must be retaken after replacement")
+	assert_true(portal.release_game_mode(4545), "4545 must be retaken after replacement")
+	assert_eq(gapless.calls_to("game_mode_unregister").size(), 2)
+
+	# Case 3: portal restarts without GAME_MODE capability -> hold stays lost, no error.
+	var degraded := _PresenceChangingRegisterMock.new()
+	portal.set_backend(degraded)
+	assert_true(portal.request_game_mode(4646))
+	degraded.emit_game_mode_daemon_presence(false)
+	degraded.clear_calls()
+
+	errors.clear()
+	degraded.next_game_mode_result = -1
+	degraded.on_register = func(_pid: int) -> void:
+		degraded.on_register = Callable()
+		degraded.capabilities[Facade.Capability.GAME_MODE] = false
+		degraded.emit_portal_presence(false)
+		degraded.emit_portal_presence(true)
+	degraded.emit_game_mode_daemon_presence(true)
+
+	assert_eq(errors.size(), 0)
+	degraded.capabilities[Facade.Capability.GAME_MODE] = true
+	degraded.next_game_mode_result = 0
+	degraded.clear_calls()
+	degraded.emit_portal_presence(true)
+	assert_eq(degraded.calls_to("game_mode_register").size(), 1)
+	assert_true(portal.release_game_mode(4646))
+
+	# Case 4: portal restarts while RegisterGame returns GAME_MODE_UNANSWERED.
+	var unanswered := _PresenceChangingRegisterMock.new()
+	portal.set_backend(unanswered)
+	assert_true(portal.request_game_mode(4747))
+	unanswered.emit_game_mode_daemon_presence(false)
+	unanswered.clear_calls()
+
+	errors.clear()
+	unanswered.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	unanswered.on_register = func(_pid: int) -> void:
+		unanswered.on_register = Callable()
+		unanswered.emit_portal_presence(false)
+		unanswered.emit_portal_presence(true)
+	unanswered.emit_game_mode_daemon_presence(true)
+
+	assert_eq(errors.size(), 0)
+	unanswered.next_game_mode_result = 0
+	unanswered.clear_calls()
+	assert_true(portal.release_game_mode(4747))
+	assert_eq(unanswered.calls_to("game_mode_unregister").size(), 1)
+	assert_false(portal.release_game_mode(4747))
