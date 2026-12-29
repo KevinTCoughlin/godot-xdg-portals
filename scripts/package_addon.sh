@@ -295,6 +295,22 @@ self_test() {
 			"$status" "$err_output" >&2
 		exit 1
 	fi
+	# Reject a missing or unsupported Linux architecture before creating output.
+	output="${work}/invalid-arch"
+	for variant in missing riscv64; do
+		args=(--layout linux --output "$output")
+		if [[ "$variant" != missing ]]; then
+			args+=(--arch "$variant")
+		fi
+		status=0
+		err_output="$(SOURCE_DATE_EPOCH=1700000000 bash "${fixture}/scripts/package_addon.sh" \
+			"${args[@]}" 2>&1)" || status=$?
+		if [[ "$status" != 2 || "$err_output" != '--arch must be x86_64 or arm64 for the linux layout.' || -e "$output" ]]; then
+			printf 'Expected %s Linux architecture to fail before creating output (got exit %s, output: %s)\n' \
+				"$variant" "$status" "$err_output" >&2
+			exit 1
+		fi
+	done
 	# A relative output named '-' is a directory, not Bash's previous-directory shortcut.
 	if ! (
 		cd "$fixture" &&
@@ -490,6 +506,10 @@ if [[ -z "$output_dir" ]]; then
 	echo "--output is required." >&2
 	exit 2
 fi
+if [[ "$layout" == linux && "$arch" != x86_64 && "$arch" != arm64 ]]; then
+	echo "--arch must be x86_64 or arm64 for the linux layout." >&2
+	exit 2
+fi
 if [[ "$version_override" == false ]]; then
 	version="$(plugin_version)"
 fi
@@ -522,13 +542,6 @@ case "$layout" in
 		package_asset_store "$output_dir" "$version" "$revision" "$SOURCE_DATE_EPOCH"
 		;;
 	linux)
-		case "$arch" in
-			x86_64 | arm64) ;;
-			*)
-				echo "--arch must be x86_64 or arm64 for the linux layout." >&2
-				exit 2
-				;;
-		esac
 		package_linux "$output_dir" "$version" "$revision" "$arch" "$SOURCE_DATE_EPOCH"
 		;;
 esac
