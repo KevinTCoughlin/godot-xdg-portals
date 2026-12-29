@@ -26,7 +26,9 @@
 //                            holds it.
 //   --first-get-delay MS     Stall the whole service for MS before answering
 //                            the first property read, like a portal still
-//                            starting up.
+//                            starting up. The follow-up power-saver Get then
+//                            emits disabled and replies enabled, so a client
+//                            that applies that reply overwrites the signal.
 //   --exit-after-open-uri    Answer OpenURI, then exit without ever sending its
 //                            Response, like a portal that crashed mid-request.
 //   --orphan-backend         Also own a portal-backend bus name, and export
@@ -202,6 +204,11 @@ static const GDBusInterfaceVTable VTABLE;
 static guint response_delay_ms = 50;
 static gboolean gamemode_other_active = FALSE;
 static guint first_get_delay_ms = 0;
+// Set by --first-get-delay. The startup Get times out, so the client re-reads.
+// That second power-saver Get emits the new state and replies with the old
+// one: applying the reply is the slow-start cache bug.
+static gboolean slow_start = FALSE;
+static guint power_saver_gets = 0;
 static gboolean exit_after_open_uri = FALSE;
 // --orphan-backend: the frontend name can be dropped and taken again while
 // the backend Request objects, on this same connection, stay exported.
@@ -1303,6 +1310,26 @@ static GVariant *handle_get_property(GDBusConnection *connection, const gchar *s
 	}
 
 	if (g_strcmp0(property_name, "power-saver-enabled") == 0) {
+		if (slow_start) {
+			power_saver_gets++;
+			if (power_saver_gets == 2) {
+				// The follow-up read after the startup timeout. The signal is
+				// newer than this reply; a client that applies the reply keeps
+				// the old mode.
+				power_saver_enabled = FALSE;
+				GVariantBuilder changed;
+				g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
+				g_variant_builder_add(&changed, "{sv}", "power-saver-enabled",
+						g_variant_new_boolean(FALSE));
+				g_dbus_connection_emit_signal(connection, NULL, PORTAL_PATH,
+						"org.freedesktop.DBus.Properties", "PropertiesChanged",
+						g_variant_new("(s@a{sv}@as)",
+								"org.freedesktop.portal.PowerProfileMonitor",
+								g_variant_builder_end(&changed), g_variant_new_strv(NULL, 0)),
+						NULL);
+				return g_variant_new_boolean(TRUE);
+			}
+		}
 		if (stale_power_get) {
 			if (!lied_about_power) {
 				lied_about_power = TRUE;
@@ -1371,7 +1398,7 @@ static void on_bus_acquired(GDBusConnection *connection, const gchar *name, gpoi
 		}
 	}
 
-	if (!stale_power_get) {
+	if (!stale_power_get && !slow_start) {
 		g_timeout_add(300, toggle_power_saver, NULL);
 	}
 	if (gamemode_daemon_restart) {
@@ -1472,6 +1499,7 @@ int main(int argc, char **argv) {
 		} else if (g_strcmp0(option, "--never-respond") == 0) {
 			never_respond = TRUE;
 		} else if (g_strcmp0(option, "--first-get-delay") == 0 && value != NULL && parse_uint(value, &first_get_delay_ms)) {
+			slow_start = TRUE;
 			i++;
 		} else if (g_strcmp0(option, "--gamemode-other-active") == 0) {
 			gamemode_other_active = TRUE;

@@ -22,7 +22,8 @@
 #   immediate    The full check with Request::Response sent the instant the
 #                method returns, and GameMode already active for another game.
 #   slow-start   The portal stalls its first property read past the client's
-#                timeout; change notifications must still arrive.
+#                timeout; change notifications must still arrive, and the
+#                follow-up read must not overwrite the notified state.
 #   restart      The portal exits with an OpenURI request pending and is
 #                started again. The pending request and a previously granted
 #                inhibition must complete as OTHER, capabilities must refresh,
