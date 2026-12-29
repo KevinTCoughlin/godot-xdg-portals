@@ -760,16 +760,19 @@ func _release_held_game_mode(backend: DesktopServicesBackend) -> void:
 ## are reachable. A pid the new daemon rejects is dropped and reported.
 func _retake_lost_game_mode() -> void:
 	var backend := _backend
+	var daemon_gen := _game_mode_daemon_gen
 	# Retry only still-pending pids in case a handler mutates state mid-loop.
 	for pid: int in _game_mode_lost_pids.keys():
-		if _backend != backend or not _game_mode_daemon_present or not _portal_name_owned:
+		var stale := _backend != backend or _game_mode_daemon_gen != daemon_gen
+		if stale or not _game_mode_daemon_present or not _portal_name_owned:
 			return
 		if not has_capability(Capability.GAME_MODE):
 			return
 		if not _game_mode_lost_pids.has(pid):
 			continue
 		if not request_game_mode(pid):
-			if _backend != backend or not _game_mode_daemon_present:
+			stale = _backend != backend or _game_mode_daemon_gen != daemon_gen
+			if stale or not _game_mode_daemon_present:
 				return
 			if not _portal_name_owned or not has_capability(Capability.GAME_MODE):
 				if not _game_mode_unanswered_pids.has(pid) and not _game_mode_pids.has(pid):

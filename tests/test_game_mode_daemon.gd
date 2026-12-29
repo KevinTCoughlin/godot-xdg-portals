@@ -385,3 +385,29 @@ func test_daemon_restart_during_failed_unanswered_unregister_does_not_restore() 
 		"a pre-restart failed unanswered unregister must not be restored on the new daemon"
 	)
 	assert_eq(restarting.calls_to("game_mode_unregister").size(), 0)
+
+
+func test_daemon_restart_during_retake_skips_stale_error() -> void:
+	var restarting := _PresenceChangingRegisterMock.new()
+	portal.set_backend(restarting)
+	assert_true(portal.request_game_mode(4848))
+	assert_true(portal.request_game_mode(4949))
+	restarting.emit_game_mode_daemon_presence(false)
+	restarting.clear_calls()
+
+	var errors := capture(portal, "portal_error")
+	var restarted := [false]
+	restarting.on_register = func(pid: int) -> void:
+		if pid == 4848 and not restarted[0]:
+			restarted[0] = true
+			restarting.emit_game_mode_daemon_presence(false)
+			restarting.emit_game_mode_daemon_presence(true)
+
+	restarting.emit_game_mode_daemon_presence(true)
+
+	assert_true(restarted[0], "precondition: daemon restarted mid-retake")
+	assert_eq(
+		errors.size(),
+		0,
+		"a daemon restart (false then true) during retake must not emit a stale retake error"
+	)
