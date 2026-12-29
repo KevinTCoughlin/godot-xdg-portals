@@ -40,12 +40,30 @@ func test_success_activates_the_monitor_without_a_request_completed() -> void:
 	assert_eq(completions.size(), 0, "the monitor's own request is not a public request")
 
 
-func test_start_is_idempotent_while_pending_and_active() -> void:
+func test_start_is_idempotent_during_create_and_while_pending_or_active() -> void:
 	assert_true(portal.start_session_monitor())
 	assert_true(portal.start_session_monitor(), "pending: still true")
 	mock.complete_request(_last_handle(), Facade.Response.SUCCESS, {"session_handle": SESSION})
 	assert_true(portal.start_session_monitor(), "active: still true")
 	assert_eq(mock.calls_to("create_inhibit_monitor").size(), 1, "one request in all")
+	_check_start_during_create_call()
+
+
+func _check_start_during_create_call() -> void:
+	var backend := _ErroringCreateMonitorMock.new()
+	portal.set_backend(backend)
+	portal.portal_error.connect(
+		func(_context: String, _message: String) -> void:
+			if backend.calls_to("create_inhibit_monitor").size() == 1:
+				assert_true(portal.start_session_monitor(), "a start is already in progress"),
+		CONNECT_ONE_SHOT
+	)
+	assert_true(portal.start_session_monitor(), "the original start still succeeds")
+	assert_eq(backend.calls_to("create_inhibit_monitor").size(), 1, "only one request is sent")
+	backend.complete_request(
+		"%s1" % backend.next_handle_prefix, Facade.Response.SUCCESS, {"session_handle": SESSION}
+	)
+	assert_true(portal.is_session_monitor_active(), "the original request activates the monitor")
 
 
 func test_start_needs_the_inhibit_capability() -> void:

@@ -63,6 +63,8 @@ var _state: int = STATE_UNKNOWN
 ## Bumped on lifecycle transitions so an in-flight CreateMonitor call that
 ## returns after a stop, drop, or portal loss cannot clobber newer state.
 var _epoch: int = 0
+## Epoch of the CreateMonitor call on the stack, before it returns a handle.
+var _creating_epoch: int = -1
 
 
 func is_active() -> bool:
@@ -192,13 +194,20 @@ func resume_after_portal_appeared(can_monitor: bool) -> void:
 
 
 func _create() -> bool:
+	# A backend signal can reenter start() before the request handle is known.
+	# Coalesce starts for this lifecycle, but allow a new one after stop or loss.
+	if _creating_epoch == _epoch:
+		return true
 	var owner := backend
 	if owner == null:
 		_wanted = false
 		return false
 	_epoch += 1
 	var epoch := _epoch
+	_creating_epoch = epoch
 	var handle: String = owner.create_inhibit_monitor(_parent_window)
+	if _creating_epoch == epoch:
+		_creating_epoch = -1
 	if backend != owner or _epoch != epoch or not _wanted:
 		if not handle.is_empty() and backend == owner:
 			_abandoned[handle] = true
