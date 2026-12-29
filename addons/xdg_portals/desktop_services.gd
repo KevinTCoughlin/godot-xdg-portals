@@ -405,14 +405,12 @@ func query_game_mode(pid: int = 0) -> GameModeStatus:
 ## Asks GameMode to apply its optimisations to [param pid] ([code]0[/code] for
 ## this process). Returns [code]false[/code] when the request did not succeed.
 ##
-## Idempotent for a pid this facade already registered: a second call returns
-## [code]true[/code] without calling [code]RegisterGame[/code] again, since the
-## portal rejects duplicates with [code]-1[/code]. A rejection when this facade
-## holds nothing returns [code]false[/code] and records no hold; use
-## [method query_game_mode] to tell those apart. Held registrations are released
-## on tree exit or [method set_backend], and retaken after a [code]gamemoded[/code]
-## restart when daemon presence is observable. An unanswered call returns
-## [code]false[/code] but may still register the pid: [method release_game_mode]
+## Idempotent while held: skips [code]RegisterGame[/code] (duplicates return
+## [code]-1[/code]) and returns [code]true[/code]. Unheld rejections return
+## [code]false[/code] with no hold; [method query_game_mode] tells them apart.
+## Holds release on tree exit or [method set_backend] and retake when daemon
+## presence is observable after [code]gamemoded[/code] restarts. Unanswered
+## calls return [code]false[/code] yet may register it: [method release_game_mode]
 ## unregisters it, and a later duplicate refusal claims it if registered.
 func request_game_mode(pid: int = 0) -> bool:
 	if not has_capability(Capability.GAME_MODE):
@@ -431,8 +429,7 @@ func request_game_mode(pid: int = 0) -> bool:
 		if not _game_mode_pids.has(resolved):
 			_game_mode_unanswered_pids[resolved] = true
 		return false
-	var unanswered: bool = _game_mode_unanswered_pids.has(resolved)
-	_game_mode_unanswered_pids.erase(resolved)
+	var unanswered := _game_mode_unanswered_pids.erase(resolved)
 	if result != 0:
 		# A duplicate refusal after an unanswered call claims our late registration.
 		var dup := unanswered and query_game_mode(resolved) == GameModeStatus.REGISTERED
