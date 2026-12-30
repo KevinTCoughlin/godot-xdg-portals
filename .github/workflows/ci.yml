@@ -239,6 +239,39 @@ jobs:
             echo "::endgroup::"
           done
 
+  docs:
+    name: Class reference (doctool)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install GLib/GIO development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential cmake pkg-config libglib2.0-dev
+
+      - name: Install Godot
+        run: |
+          set -euo pipefail
+          ./scripts/install_godot.sh 4.8 /tmp/godot-bin x86_64
+          sudo mv /tmp/godot-bin /usr/local/bin/godot
+          godot --headless --version
+
+      - name: Cache godot-cpp checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build-editor/_deps
+          key: godot-cpp-x86_64-editor-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Build the editor-target library
+        run: ./scripts/build.sh --target editor
+
+      - name: Regenerated docs match doc_classes and descriptions are filled
+        run: ./scripts/check_docs.sh
+
   lint:
     name: Formatting and lint (clang-format, gdformat, gdlint)
     runs-on: ubuntu-24.04

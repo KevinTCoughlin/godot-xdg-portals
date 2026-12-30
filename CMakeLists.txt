@@ -94,6 +94,29 @@ endif()
 
 target_include_directories(xdg_portals PRIVATE src)
 
+# The class reference, for the editor's help. Regenerate the XML after an API
+# change: godot --headless --editor --path . --doctool . --gdextension-docs
+# Compiled into every target, including template_release, so published
+# libraries carry the class reference. godot-cpp 4.4.1 ships
+# doc_source_generator.py.
+find_package(Python3 3.4 REQUIRED COMPONENTS Interpreter)
+file(GLOB XDG_PORTALS_DOC_XML CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/doc_classes/*.xml")
+if(NOT XDG_PORTALS_DOC_XML)
+    message(FATAL_ERROR "doc_classes/*.xml is missing; the editor class reference cannot be built.")
+endif()
+set(XDG_PORTALS_DOC_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/gen/doc_source.cpp")
+add_custom_command(
+    OUTPUT "${XDG_PORTALS_DOC_SOURCE}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"
+    COMMAND "${Python3_EXECUTABLE}" -c
+        "from doc_source_generator import generate_doc_source_from_directory as g; g('${XDG_PORTALS_DOC_SOURCE}', '${CMAKE_SOURCE_DIR}/doc_classes')"
+    WORKING_DIRECTORY "${godot-cpp_SOURCE_DIR}"
+    DEPENDS "${godot-cpp_SOURCE_DIR}/doc_source_generator.py" ${XDG_PORTALS_DOC_XML}
+    COMMENT "Generating the class reference"
+    VERBATIM
+)
+target_sources(xdg_portals PRIVATE "${XDG_PORTALS_DOC_SOURCE}")
+
 # godot-cpp's headers are third-party and warn under -Wextra -Wpedantic
 # (unused parameters in the binder templates, among others). Mark them as
 # system headers so the warnings below — and -Werror — apply to this project's

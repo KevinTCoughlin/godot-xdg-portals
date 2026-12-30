@@ -53,9 +53,21 @@ which is:
 ```bash
 ./scripts/build.sh --target editor --werror
 ./scripts/check.sh lint                   # formatting, linters, REUSE
+./scripts/check_docs.sh                   # doc_classes matches Godot 4.8 doctool
 ./scripts/run_tests.sh                    # mock-backed suite, no bus needed
 ./scripts/run_native_smoke.sh             # native backend vs. the fake portal
 ```
+
+If you change a bound method or signal, regenerate the class reference with
+Godot 4.8 and fill in the new descriptions:
+
+```bash
+./scripts/generate_docs.sh
+```
+
+That wraps `godot --headless --editor --path . --doctool . --gdextension-docs`
+and keeps `MacPowerMonitor.xml` when you generate on Linux.
+
 
 If you touched `src/`, also run the smoke test under the sanitizers, as CI does
 (see [`docs/native-testing.md`](docs/native-testing.md)):
