@@ -347,6 +347,19 @@ self_test() {
 		echo "Expected the package in the directory ending in a newline." >&2
 		exit 1
 	fi
+	# Resolve '..' after a symlink the same way mkdir and other filesystem operations do.
+	mkdir -p "${work}/elsewhere/child" "${fixture}/through-link"
+	ln -s "${work}/elsewhere/child" "${fixture}/output-link"
+	if ! (
+		cd "$fixture" &&
+			SOURCE_DATE_EPOCH=1700000000 bash scripts/package_addon.sh \
+				--layout asset-store --output output-link/../through-link >/dev/null &&
+			cd -P output-link/../through-link &&
+			sha256sum --check godot-xdg-portals-1.2.3-asset-store.zip.sha256
+	) || [[ -e "${fixture}/through-link/godot-xdg-portals-1.2.3-asset-store.zip" ]]; then
+		echo "Expected the package only in the physical parent of the output symlink target." >&2
+		exit 1
+	fi
 	# An Asset Store archive needs a manifest that lists native libraries.
 	manifest="${addon}/xdg_portals.gdextension"
 	rm "$manifest"
@@ -561,8 +574,8 @@ export SOURCE_DATE_EPOCH
 if [[ "$output_dir" != /* ]]; then
 	output_dir="./${output_dir}"
 fi
-# Keep trailing newlines in directory names through command substitution.
-output_dir="$(mkdir -p "$output_dir" && cd "$output_dir" && printf '%s/' "$PWD")"
+# Resolve symlinks like mkdir does, and preserve trailing newlines in the path.
+output_dir="$(mkdir -p "$output_dir" && cd -P "$output_dir" && printf '%s/' "$PWD")"
 output_dir="${output_dir%/}"
 
 case "$layout" in
