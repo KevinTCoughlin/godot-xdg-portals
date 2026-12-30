@@ -34,7 +34,7 @@ TARGETS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--time|--jobs)
-			if [[ $# -lt 2 || "$2" == --* || "$2" == -h ]]; then
+			if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -h ]]; then
 				printf '%s requires a value.\n' "$1" >&2
 				exit 2
 			fi
@@ -47,7 +47,14 @@ while [[ $# -gt 0 ]]; do
 		-h|--help) sed -n '6,24p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
 		-*) echo "Unknown option: $1" >&2; exit 2 ;;
 		*)
-			if [[ " ${ALL_TARGETS[*]} " != *" $1 "* ]]; then
+			valid_target=0
+			for candidate in "${ALL_TARGETS[@]}"; do
+				if [[ "$1" == "$candidate" ]]; then
+					valid_target=1
+					break
+				fi
+			done
+			if [[ "$valid_target" -ne 1 ]]; then
 				echo "Unknown target '$1'. Expected one of: ${ALL_TARGETS[*]}" >&2
 				exit 2
 			fi
