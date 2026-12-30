@@ -688,3 +688,48 @@ func test_portal_restart_during_retake_keeps_hold_and_skips_stale_error() -> voi
 	assert_true(portal.release_game_mode(4747))
 	assert_eq(unanswered.calls_to("game_mode_unregister").size(), 1)
 	assert_false(portal.release_game_mode(4747))
+
+
+func test_failed_release_while_daemon_signal_is_pending_keeps_hold() -> void:
+	# RegisterGame can D-Bus-activate gamemoded before the deferred
+	# game_mode_daemon_presence_changed(true) signal arrives.
+	mock.emit_game_mode_daemon_presence(false)
+	assert_true(portal.request_game_mode(5050))
+	mock.next_game_mode_result = -1
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(5050), "failed unregister returns false")
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+	mock.next_game_mode_result = 0
+	assert_true(
+		portal.release_game_mode(5050),
+		"a hold registered before the daemon signal must stay tracked after failed unregister"
+	)
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 2)
+
+	# Same window for an unanswered registration followed by a failed unregister.
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(5051))
+	mock.next_game_mode_result = -1
+	mock.clear_calls()
+	assert_false(portal.release_game_mode(5051), "failed unanswered unregister returns false")
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+	mock.next_game_mode_result = 0
+	assert_true(
+		portal.release_game_mode(5051),
+		"an unanswered pid registered before the daemon signal must stay tracked for retry"
+	)
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 2)
+
+	# Same window when retrying an unanswered registration gets -1 and UNKNOWN status.
+	mock.next_game_mode_result = DesktopServicesBackend.GAME_MODE_UNANSWERED
+	assert_false(portal.request_game_mode(5052))
+	mock.next_game_mode_result = -1
+	mock.next_game_mode_status = Facade.GameModeStatus.UNKNOWN
+	assert_false(portal.request_game_mode(5052))
+	mock.next_game_mode_result = 0
+	mock.clear_calls()
+	assert_true(
+		portal.release_game_mode(5052),
+		"an UNKNOWN retry before the daemon signal must keep the unanswered pid"
+	)
+	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
