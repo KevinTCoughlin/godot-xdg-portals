@@ -3,8 +3,7 @@
 #
 # SPDX-License-Identifier: MIT
 #
-# Regression checks for argument validation in scripts/build.sh,
-# scripts/run_fuzz.sh and scripts/run_native_smoke.sh.
+# Regression checks for build, fuzz, native smoke, and installer scripts.
 
 set -euo pipefail
 
@@ -39,10 +38,26 @@ expect_exit_2 "Unknown target 'fuzz_gvariant fuzz_dbus_message'." \
 expect_exit_2 "--mode takes one of:" \
 	bash "$REPO_ROOT/scripts/run_native_smoke.sh" --mode "default immediate"
 
-# Reject malformed/traversal release tags before invoking curl.
 fixture="$(mktemp -d)"
 trap 'rm -rf "${fixture:-}"' EXIT
-mkdir -p "$fixture/bin"
+mkdir -p "$fixture/bin" "$fixture/project/scripts" "$fixture/project/addons/xdg_portals/bin"
+
+# Resolving a relative script path must not capture extra output from CDPATH.
+cp "$REPO_ROOT/scripts/build.sh" "$fixture/project/scripts/"
+cat >"$fixture/bin/cmake" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == -S && "$2" != "$(pwd)" ]]; then
+	printf 'Expected CMake source directory %q, got %q\n' "$(pwd)" "$2" >&2
+	exit 1
+fi
+SH
+chmod +x "$fixture/bin/cmake"
+(
+	cd "$fixture/project"
+	CDPATH=. PATH="$fixture/bin:$PATH" bash scripts/build.sh >/dev/null
+)
+
+# Reject malformed/traversal release tags before invoking curl.
 cat >"$fixture/bin/curl" <<'SH'
 #!/usr/bin/env bash
 touch "$CURL_MARKER"

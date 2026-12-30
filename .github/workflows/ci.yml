@@ -304,6 +304,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: shellcheck
         run: ./scripts/check.sh shell
+      - name: Shell script regression tests
+        run: bash tests/test_script_args.sh
       - name: Packaging is reproducible and the Asset Library export is the addon
         run: |
           set -euo pipefail
