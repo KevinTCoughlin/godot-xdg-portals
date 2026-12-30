@@ -431,7 +431,7 @@ func request_game_mode(pid: int = 0) -> bool:
 		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
 		if not same or status != GameModeStatus.REGISTERED:
 			var unknown := unanswered and status == GameModeStatus.UNKNOWN
-			if unknown and same and _game_mode_daemon_present and not _game_mode_pids.has(resolved):
+			if unknown and same and not _game_mode_pids.has(resolved):
 				_game_mode_unanswered_pids[resolved] = true
 			return false
 		_game_mode_unanswered_pids.erase(resolved)
@@ -458,7 +458,7 @@ func release_game_mode(pid: int = 0) -> bool:
 	if backend.game_mode_unregister(resolved) != 0:
 		var same := _backend == backend and _game_mode_daemon_gen == daemon_gen
 		var held := _game_mode_pids.has(resolved) or _game_mode_unanswered_pids.has(resolved)
-		if same and _game_mode_daemon_present and not held:
+		if same and not held:
 			(_game_mode_unanswered_pids if was_unanswered else _game_mode_pids)[resolved] = true
 		return false
 	return true
