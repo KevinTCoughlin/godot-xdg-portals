@@ -33,8 +33,17 @@ JOBS=4
 TARGETS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		--time) SECONDS_PER_TARGET="$2"; shift 2 ;;
-		--jobs) JOBS="$2"; shift 2 ;;
+		--time|--jobs)
+			if [[ $# -lt 2 || "$2" == --* || "$2" == -h ]]; then
+				printf '%s requires a value.\n' "$1" >&2
+				exit 2
+			fi
+			case "$1" in
+				--time) SECONDS_PER_TARGET="$2" ;;
+				--jobs) JOBS="$2" ;;
+			esac
+			shift 2
+			;;
 		-h|--help) sed -n '6,24p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
 		-*) echo "Unknown option: $1" >&2; exit 2 ;;
 		*)
