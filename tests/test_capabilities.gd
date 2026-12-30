@@ -214,9 +214,7 @@ func test_reentrant_portal_restart_skips_stale_presence_callbacks() -> void:
 
 	assert_true(nested[0], "precondition: nested restart ran during monitor drop")
 	assert_eq(
-		caps.size(),
-		2,
-		"stale outer gapless replacement must not emit a third capabilities_changed"
+		caps.size(), 2, "stale outer gapless replacement must not emit a third capabilities_changed"
 	)
 
 	# Case 2: nested portal restart inside capabilities_changed must not fall through
