@@ -767,14 +767,14 @@ func _retake_lost_game_mode() -> void:
 			return
 		if not _game_mode_lost_pids.has(pid) or request_game_mode(pid):
 			continue
-		same = _backend == backend and _game_mode_daemon_gen == daemon_gen
-		if not same or not _game_mode_daemon_present:
+		if _backend != backend:
 			return
-		var portal_changed := _portal_presence_gen != portal_gen
-		if portal_changed or not _portal_name_owned or not has_capability(Capability.GAME_MODE):
+		var changed := _game_mode_daemon_gen != daemon_gen or _portal_presence_gen != portal_gen
+		var ready := _game_mode_daemon_present and _portal_name_owned
+		if changed or not ready or not has_capability(Capability.GAME_MODE):
 			if not _game_mode_unanswered_pids.has(pid) and not _game_mode_pids.has(pid):
 				_game_mode_lost_pids[pid] = true
-				if portal_changed and _portal_name_owned and has_capability(Capability.GAME_MODE):
+				if changed and ready and has_capability(Capability.GAME_MODE):
 					_retake_lost_game_mode()
 			return
 		portal_error.emit(
