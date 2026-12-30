@@ -58,7 +58,7 @@ CLEAN=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		-t|--target|-j|--jobs|--godot-cpp|--build-dir)
-			if [[ $# -lt 2 || "$2" == --* || "$2" == -h ]]; then
+			if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -h ]]; then
 				printf '%s requires a value.\n' "$1" >&2
 				exit 2
 			fi

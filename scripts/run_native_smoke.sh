@@ -83,7 +83,16 @@ while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--sanitize) SANITIZE=1; shift ;;
 		--mode)
-			if [[ $# -lt 2 || " ${ALL_MODES[*]} " != *" $2 "* ]]; then
+			valid_mode=0
+			if [[ $# -ge 2 ]]; then
+				for candidate in "${ALL_MODES[@]}"; do
+					if [[ "$2" == "$candidate" ]]; then
+						valid_mode=1
+						break
+					fi
+				done
+			fi
+			if [[ "$valid_mode" -ne 1 ]]; then
 				echo "--mode takes one of: ${ALL_MODES[*]}" >&2
 				exit 2
 			fi
