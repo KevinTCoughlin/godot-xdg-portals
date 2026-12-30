@@ -31,6 +31,8 @@ set -euo pipefail
 
 # Resolve relative paths from the working directory, not the caller's search path.
 unset CDPATH
+# Ignore Info-ZIP defaults from the caller when inspecting written archives.
+unset UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export TZ=UTC
 
@@ -243,7 +245,7 @@ package_linux() {
 }
 
 self_test() {
-	local work first second third epoch option trailing output status fixture addon library manifest variant err_output
+	local work first second third epoch option trailing output status fixture addon library manifest variant err_output pair
 	local -a args
 	for option in --layout --output --arch --version --revision; do
 		for trailing in '' --help -h; do
@@ -285,6 +287,17 @@ self_test() {
 		echo "Expected a package in the relative output directory using the plugin.cfg version." >&2
 		exit 1
 	fi
+	# Ignore Info-ZIP defaults from the caller when listing the finished archive.
+	for pair in UNZIP=-Z UNZIPOPT=-Z ZIPINFO=-q ZIPINFOOPT=-q; do
+		if ! (
+			cd "$fixture" &&
+				env "$pair" SOURCE_DATE_EPOCH=1700000000 \
+					bash scripts/package_addon.sh --layout asset-store --output "${work}/unzip-${pair%%=*}" >/dev/null
+		); then
+			echo "Packaging failed when ${pair%%=*} was set." >&2
+			exit 1
+		fi
+	done
 	# An explicit empty override must not fall back to plugin.cfg.
 	output="${work}/empty-version"
 	status=0
