@@ -192,6 +192,64 @@ func test_stopping_monitor_from_capabilities_changed_on_gapless_replacement_skip
 	)
 
 
+func test_reentrant_portal_restart_skips_stale_presence_callbacks() -> void:
+	# Case 1: nested portal restart (false then true) inside session_monitor_changed(false)
+	# during a gapless replacement must not emit a duplicate stale capabilities_changed.
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix, Facade.Response.SUCCESS, {"session_handle": session}
+	)
+	var caps := capture(portal, "capabilities_changed")
+	var nested := [false]
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active and not nested[0]:
+				nested[0] = true
+				mock.emit_portal_presence(false)
+				mock.emit_portal_presence(true),
+		CONNECT_ONE_SHOT
+	)
+	mock.emit_portal_presence(true)
+
+	assert_true(nested[0], "precondition: nested restart ran during monitor drop")
+	assert_eq(
+		caps.size(),
+		2,
+		"stale outer gapless replacement must not emit a third capabilities_changed"
+	)
+
+	# Case 2: nested portal restart inside capabilities_changed must not fall through
+	# to _retake_lost_game_mode() or resume_after_portal_appeared() on the outer frame.
+	var fresh := DesktopServicesMockBackend.new()
+	portal.set_backend(fresh)
+	assert_true(portal.request_game_mode(6262))
+	fresh.emit_portal_presence(false)
+	fresh.emit_game_mode_daemon_presence(false)
+	fresh.emit_game_mode_daemon_presence(true)
+	fresh.clear_calls()
+	nested[0] = false
+	portal.capabilities_changed.connect(
+		func() -> void:
+			if not nested[0]:
+				nested[0] = true
+				fresh.capabilities[Facade.Capability.GAME_MODE] = false
+				fresh.emit_portal_presence(false)
+				fresh.emit_portal_presence(true)
+				fresh.capabilities[Facade.Capability.GAME_MODE] = true
+				portal.refresh_capabilities(),
+		CONNECT_ONE_SHOT
+	)
+	fresh.emit_portal_presence(true)
+
+	assert_true(nested[0], "precondition: nested restart ran during capabilities_changed")
+	assert_eq(
+		fresh.calls_to("game_mode_register").size(),
+		0,
+		"stale outer gapless replacement must not retake GameMode after a newer presence change"
+	)
+
+
 func test_refresh_capabilities_during_portal_gap_does_not_probe_or_restore_capabilities() -> void:
 	var counting := _ProbeCountingMock.new()
 	portal.set_backend(counting)
