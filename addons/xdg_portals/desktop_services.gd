@@ -867,26 +867,26 @@ func _on_portal_error(context: String, message: String) -> void:
 	portal_error.emit(context, message)
 
 
-## A new portal instance is up: re-read its capabilities, retire any session
-## from the old instance, then announce and resume GameMode/session monitoring.
-## Disappearance drops cached capabilities locally without probing an unowned
-## name; GameMode holds stay with gamemoded until it drops them itself.
+## Re-reads capabilities and retires old sessions on portal change, then notifies
+## and resumes monitoring. Disappearance drops cache without probing; GameMode
+## holds stay with gamemoded until it drops them itself.
 func _on_portal_presence_changed(available: bool) -> void:
 	var backend := _backend
 	if not available and not _portal_name_owned:
 		return
 	_portal_presence_gen += 1
+	var portal_gen := _portal_presence_gen
 	_portal_name_owned = available
 	_session_monitor.portal_owned = available
 	_read_capabilities()
 	_session_monitor.handle_portal_lost()
-	if _backend != backend or _portal_name_owned != available:
+	if _backend != backend or _portal_presence_gen != portal_gen:
 		return
 	capabilities_changed.emit()
-	if not available or _backend != backend or not _portal_name_owned:
+	if not available or _backend != backend or _portal_presence_gen != portal_gen:
 		return
 	_retake_lost_game_mode()
-	if _backend == backend and _portal_name_owned:
+	if _backend == backend and _portal_presence_gen == portal_gen:
 		_session_monitor.resume_after_portal_appeared(_can_monitor_session())
 
 
