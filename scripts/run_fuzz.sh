@@ -24,6 +24,8 @@
 # pkg-config and the GLib/GIO development files.
 
 set -euo pipefail
+# Ignore an inherited CDPATH when resolving the repository root.
+unset CDPATH
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/build-fuzz"

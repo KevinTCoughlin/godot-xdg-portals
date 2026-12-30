@@ -57,6 +57,160 @@ chmod +x "$fixture/bin/cmake"
 	CDPATH=. PATH="$fixture/bin:$PATH" bash scripts/build.sh >/dev/null
 )
 
+# All other scripts that resolve REPO_ROOT via cd must also ignore CDPATH.
+mkdir -p "$fixture/cdpath-trap/scripts"
+cat >"$fixture/bin/godot" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+	if [[ "$arg" == "--version" ]]; then
+		echo "4.8.0.stable"
+		exit 0
+	fi
+done
+prev=""
+for arg in "$@"; do
+	if [[ "$prev" == "--path" ]]; then
+		printf '%s\n' "$arg" >"$GODOT_PATH_LOG"
+		exit 0
+	fi
+	prev="$arg"
+done
+SH
+chmod +x "$fixture/bin/godot"
+cat >"$fixture/bin/clang++" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$fixture/bin/clang++"
+cat >"$fixture/bin/clang" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$fixture/bin/clang"
+cat >"$fixture/bin/pkg-config" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$PWD" >"$PKG_LOG"
+exit 1
+SH
+chmod +x "$fixture/bin/pkg-config"
+cat >"$fixture/bin/dbus-run-session" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$fixture/bin/dbus-run-session"
+cat >"$fixture/bin/cc" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$fixture/bin/cc"
+for script in \
+	check.sh \
+	check_docs.sh \
+	generate_docs.sh \
+	run_editor_reload.sh \
+	run_fuzz.sh \
+	run_native_smoke.sh \
+	run_tests.sh; do
+	cp "$REPO_ROOT/scripts/$script" "$fixture/project/scripts/$script"
+	chmod +x "$fixture/project/scripts/$script"
+done
+mkdir -p "$fixture/project/doc_classes" "$fixture/project/addons/xdg_portals/bin"
+printf '[configuration]\nreloadable = false\n' >"$fixture/project/addons/xdg_portals/xdg_portals.gdextension"
+touch "$fixture/project/addons/xdg_portals/bin/libxdg_portals.macos.editor.dylib"
+touch "$fixture/project/addons/xdg_portals/bin/libxdg_portals.linux.editor.x86_64.so"
+
+assert_clean_repo_path() {
+	local label="$1" got="$2" expected="$3"
+	if [[ "$got" != "$expected" ]]; then
+		printf 'FAIL: %s resolved path %q, expected %q\n' "$label" "$got" "$expected" >&2
+		exit 1
+	fi
+}
+
+export GODOT_PATH_LOG="$fixture/godot-path.log"
+export PKG_LOG="$fixture/pkg.log"
+cdpath_value=".:$fixture/cdpath-trap"
+
+(
+	cd "$fixture/project"
+	expected="$(pwd)"
+	# run_tests.sh
+	: >"$GODOT_PATH_LOG"
+	CDPATH="$cdpath_value" GODOT="$fixture/bin/godot" bash scripts/run_tests.sh >/dev/null
+	assert_clean_repo_path "run_tests.sh" "$(cat "$GODOT_PATH_LOG")" "$expected"
+
+	# check_docs.sh
+	: >"$GODOT_PATH_LOG"
+	CDPATH="$cdpath_value" GODOT="$fixture/bin/godot" bash scripts/check_docs.sh >/dev/null 2>&1 || true
+	assert_clean_repo_path "check_docs.sh" "$(cat "$GODOT_PATH_LOG")" "$expected"
+
+	# generate_docs.sh
+	: >"$GODOT_PATH_LOG"
+	CDPATH="$cdpath_value" GODOT="$fixture/bin/godot" bash scripts/generate_docs.sh >/dev/null 2>&1 || true
+	assert_clean_repo_path "generate_docs.sh" "$(cat "$GODOT_PATH_LOG")" "$expected"
+
+	# run_editor_reload.sh
+	: >"$GODOT_PATH_LOG"
+	CDPATH="$cdpath_value" GODOT="$fixture/bin/godot" bash scripts/run_editor_reload.sh >/dev/null 2>&1 || true
+	assert_clean_repo_path "run_editor_reload.sh" "$(cat "$GODOT_PATH_LOG")" "$expected"
+
+	# run_native_smoke.sh
+	: >"$GODOT_PATH_LOG"
+	CDPATH="$cdpath_value" PATH="$fixture/bin:$PATH" GODOT="$fixture/bin/godot" \
+		bash scripts/run_native_smoke.sh >/dev/null 2>&1 || true
+	if [[ -s "$GODOT_PATH_LOG" ]]; then
+		assert_clean_repo_path "run_native_smoke.sh" "$(cat "$GODOT_PATH_LOG")" "$expected"
+	fi
+	# Also verify directly that REPO_ROOT does not pick up CDPATH stdout or trap dir.
+	set +e
+	smoke_out="$(CDPATH="$cdpath_value" PATH="$fixture/bin:$PATH" GODOT="$fixture/bin/godot" \
+		bash scripts/run_native_smoke.sh --mode default 2>&1)"
+	set -e
+	if [[ "$smoke_out" == *"$fixture/cdpath-trap"* ]]; then
+		printf 'FAIL: run_native_smoke.sh resolved via CDPATH trap: %s\n' "$smoke_out" >&2
+		exit 1
+	fi
+	# Ensure run_native_smoke.sh created workdir and reached fake portal compile (not missing file from doubled path).
+	if [[ "$smoke_out" != *"Building the fake portal fixture"* ]]; then
+		printf 'FAIL: run_native_smoke.sh failed before compiling fixture: %s\n' "$smoke_out" >&2
+		exit 1
+	fi
+
+	# run_fuzz.sh
+	rm -rf "$fixture/cdpath-trap/build-fuzz" "$expected/build-fuzz"
+	set +e
+	fuzz_out="$(CDPATH="$cdpath_value" PATH="$fixture/bin:$PATH" bash scripts/run_fuzz.sh --time 1 fuzz_gvariant 2>&1)"
+	set -e
+	if [[ -d "$fixture/cdpath-trap/build-fuzz" ]]; then
+		echo "FAIL: run_fuzz.sh created build-fuzz inside CDPATH trap" >&2
+		exit 1
+	fi
+	if [[ ! -d "$expected/build-fuzz" ]]; then
+		printf 'FAIL: run_fuzz.sh did not create build-fuzz in repo root: %s\n' "$fuzz_out" >&2
+		exit 1
+	fi
+
+	# check.sh
+	set +e
+	check_out="$(CDPATH="$cdpath_value" bash scripts/check.sh -h 2>&1)"
+	check_status=$?
+	set -e
+	if [[ "$check_status" -ne 0 || "$check_out" == *"$fixture/cdpath-trap"* ]]; then
+		printf 'FAIL: check.sh -h failed under CDPATH (status %s): %s\n' "$check_status" "$check_out" >&2
+		exit 1
+	fi
+	# Verify check.sh actually cd's into $expected (not trap dir) for a subcommand.
+	printf '%s\n' 'echo "wrong-cwd"' >"$fixture/cdpath-trap/scripts/check_docs.sh"
+	set +e
+	check_bad="$(CDPATH="$cdpath_value" bash scripts/check.sh gdscript 2>&1)"
+	set -e
+	if [[ "$check_bad" == *"$fixture/cdpath-trap"* ]]; then
+		printf 'FAIL: check.sh resolved via CDPATH trap: %s\n' "$check_bad" >&2
+		exit 1
+	fi
+)
+
 # Reject malformed/traversal release tags before invoking curl.
 cat >"$fixture/bin/curl" <<'SH'
 #!/usr/bin/env bash

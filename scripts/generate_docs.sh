@@ -10,6 +10,8 @@
 # Needs a built editor library and Godot 4.8 on PATH (or $GODOT).
 
 set -euo pipefail
+# Ignore an inherited CDPATH when resolving the repository root.
+unset CDPATH
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
