@@ -10,9 +10,10 @@
 #   scripts/check.sh lint     Check formatting and run every linter:
 #                             clang-format, clang-tidy, gdformat, gdlint,
 #                             bash -n, shellcheck and reuse.
-#   scripts/check.sh check    Build the editor target with -Werror, lint, then
-#                             run the mock-backed suite and the native smoke
-#                             test. Everything CI does except the sanitizer job.
+#   scripts/check.sh check    Build the editor target with -Werror, lint, check
+#                             the class reference, then run the mock-backed
+#                             suite and the native smoke test. Everything CI
+#                             does except the sanitizer job.
 #
 # Single steps, as the CI jobs call them: clang-format, clang-tidy, gdscript,
 # shell, reuse.
@@ -123,6 +124,8 @@ run_check() {
 		./scripts/build.sh --target editor --werror
 	fi
 	run_lint
+	step "class reference (doctool)"
+	./scripts/check_docs.sh
 	step "mock-backed test suite"
 	./scripts/run_tests.sh
 	if [[ "$(uname -s)" == "Linux" ]]; then
@@ -132,7 +135,7 @@ run_check() {
 }
 
 usage() {
-	sed -n '5,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '5,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in

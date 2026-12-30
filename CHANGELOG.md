@@ -18,6 +18,12 @@ Before 1.0 the public API may change in a minor release.
 
 ### Added
 
+- Editor class reference for the GDExtension classes `XdgPortalNative` and
+  `MacPowerMonitor`. `doc_classes/*.xml` is compiled into every native library
+  through godot-cpp's doc data generator, so F1 / Search Help shows a
+  description for each class, method and signal. `scripts/generate_docs.sh`
+  regenerates the XML with Godot 4.8. Linux CI regenerates the dump and fails
+  if `doc_classes/` is out of date or a description is empty.
 - Opt-in Linux trial workflow **Godot 4.9 trial**. Start it from the Actions
   tab; it defaults to Godot 4.9-dev1. It runs the mock suite, the native smoke
   test, and a headless editor open/reload/quit check for GDExtension early-init

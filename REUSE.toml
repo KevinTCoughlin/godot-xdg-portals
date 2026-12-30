@@ -47,6 +47,7 @@ path = [
     "DCO.txt",
     "THIRD_PARTY_NOTICES.md",
     "docs/**",
+    "doc_classes/**",
     "site/og-image.png",
     "site/.gdignore",
     ".github/**",

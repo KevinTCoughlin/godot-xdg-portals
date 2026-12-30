@@ -88,6 +88,19 @@ well if you want the native backend active while running from the Godot editor:
 
 `scripts/build.sh` fetches godot-cpp pinned to `godot-4.4.1-stable`. Point it at
 an existing checkout with `--godot-cpp /path/to/godot-cpp` to skip the download.
+The build compiles `doc_classes/*.xml` into every native library, so the
+`XdgPortalNative` and `MacPowerMonitor` class reference is in the editor's
+built-in help (F1 / Search Help). After an API change, regenerate the XML with
+Godot 4.8:
+
+```bash
+./scripts/generate_docs.sh
+```
+
+which runs `godot --headless --editor --path . --doctool . --gdextension-docs`
+and keeps the class XML this platform does not register. Fill in any new
+descriptions. `scripts/check_docs.sh` fails if that dump no longer matches
+`doc_classes/` or if a description is empty.
 
 ## Usage
 
@@ -210,6 +223,10 @@ Testing comes in three tiers:
 
 ## Documentation
 
+- In the Godot editor, F1 / Search Help shows the GDExtension classes
+  `XdgPortalNative` (Linux) and `MacPowerMonitor` (macOS), with descriptions
+  for every method and signal. Game code still uses the `DesktopServices`
+  autoload; those GDScript classes carry their own `##` docs.
 - [`docs/api.md`](docs/api.md) — every method, signal and enum
 - [`docs/architecture.md`](docs/architecture.md) — the three layers and the threading model
 - [`docs/compatibility.md`](docs/compatibility.md) — platforms, portal versions, desktop support

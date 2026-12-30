@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="XdgPortalNative" inherits="RefCounted" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Linux GDExtension bridge to [code]org.freedesktop.portal.Desktop[/code].
+	</brief_description>
+	<description>
+		Native GLib/GIO client for selected XDG Desktop Portal interfaces. Game code should use the [code]DesktopServices[/code] autoload; this class is the backend the Linux adapter calls.
+		It opens a private session-bus connection, never shells out, and exposes no way to make an arbitrary D-Bus call. Incoming signals are delivered on the main thread.
+		Non-interactive calls are synchronous and bounded by a 2-second timeout. [method inhibit], [method create_inhibit_monitor] and [method open_uri] return a request handle immediately; the portal's answer arrives on [signal request_completed].
+		Unknown state is reported honestly: failed reads return [code]-1[/code], and a call that could not be started returns [code]false[/code] or an empty handle.
+		The class is registered only on Linux. On other platforms [code]ClassDB[/code] does not have it.
+	</description>
+	<tutorials>
+		<link title="API reference">https://github.com/KevinTCoughlin/godot-xdg-portals/blob/main/docs/api.md</link>
+		<link title="Architecture">https://github.com/KevinTCoughlin/godot-xdg-portals/blob/main/docs/architecture.md</link>
+	</tutorials>
+	<methods>
+		<method name="add_notification">
+			<return type="bool" />
+			<param index="0" name="id" type="String" />
+			<param index="1" name="title" type="String" />
+			<param index="2" name="body" type="String" />
+			<param index="3" name="priority" type="String" />
+			<param index="4" name="default_action" type="String" default="&quot;&quot;" />
+			<param index="5" name="button_labels" type="PackedStringArray" default="PackedStringArray()" />
+			<param index="6" name="button_actions" type="PackedStringArray" default="PackedStringArray()" />
+			<description>
+				Posts a notification through [code]org.freedesktop.portal.Notification.AddNotification[/code]. Reusing [param id] replaces the notification posted under it.
+				[param priority] is the portal's string name ([code]low[/code], [code]normal[/code], [code]high[/code] or [code]urgent[/code]); an empty string omits the field. [param default_action] is the action reported when the user activates the notification itself; empty means none.
+				[param button_labels] and [param button_actions] are parallel. A button carries only those two strings: there is no target variant. Returns [code]false[/code] when there is no connection, [param id] is empty, the two button arrays differ in length, or the portal call fails.
+			</description>
+		</method>
+		<method name="close_request">
+			<return type="bool" />
+			<param index="0" name="handle" type="String" />
+			<description>
+				Calls [code]org.freedesktop.portal.Request.Close[/code] for [param handle]. A closed request emits no [signal request_completed].
+				For a request the portal has not answered yet, a Close that fails because the Request object is not exported yet still counts: the request is given up on, released when the portal answers, never reported, and this method returns [code]true[/code].
+				Returns [code]false[/code] when there is no connection, [param handle] is not an object path, the handle is one this instance issued and no longer tracks, or the portal refused the Close.
+			</description>
+		</method>
+		<method name="close_session">
+			<return type="bool" />
+			<param index="0" name="session_handle" type="String" />
+			<description>
+				Calls [code]org.freedesktop.portal.Session.Close[/code] for a session started by [method create_inhibit_monitor]. [param session_handle] must be an object path under [code]/org/freedesktop/portal/desktop/session/[/code].
+				Returns [code]false[/code] when there is no connection, the handle is refused, or the portal call fails. A session the portal closes itself is reported on [signal session_closed] instead.
+			</description>
+		</method>
+		<method name="create_inhibit_monitor">
+			<return type="String" />
+			<param index="0" name="parent_window" type="String" />
+			<description>
+				Starts [code]org.freedesktop.portal.Inhibit.CreateMonitor[/code] (interface version 2 and later) and returns its request handle, or an empty string when the call could not be started.
+				A successful [signal request_completed] carries [code]session_handle[/code] in [code]results[/code]. After that, [code]StateChanged[/code] for that session is emitted as [signal inhibit_state_changed].
+				The request shows no UI, so it is given up on after 10 seconds without a Response. [param parent_window] is the portal window identifier, or empty for none.
+			</description>
+		</method>
+		<method name="game_mode_query_status">
+			<return type="int" />
+			<param index="0" name="pid" type="int" />
+			<description>
+				Calls [code]org.freedesktop.portal.GameMode.QueryStatus[/code] for [param pid] and returns the portal's own code: [code]0[/code] inactive, [code]1[/code] GameMode is active for some process, [code]2[/code] active and [param pid] is registered, [code]-1[/code] the call failed or the status is unknown.
+				These codes are not the facade's [code]GameModeStatus[/code] values. The Linux backend translates them.
+			</description>
+		</method>
+		<method name="game_mode_register">
+			<return type="int" />
+			<param index="0" name="pid" type="int" />
+			<description>
+				Calls [code]org.freedesktop.portal.GameMode.RegisterGame[/code] for [param pid]. Returns [code]0[/code] on success and [code]-1[/code] on failure, matching the portal.
+				Returns [code]-2[/code] when the portal did not answer within the 2-second timeout: it may still register the pid, so the caller must not assume it did not.
+			</description>
+		</method>
+		<method name="game_mode_unregister">
+			<return type="int" />
+			<param index="0" name="pid" type="int" />
+			<description>
+				Calls [code]org.freedesktop.portal.GameMode.UnregisterGame[/code] for [param pid]. Returns [code]0[/code] on success and [code]-1[/code] on failure, matching the portal.
+			</description>
+		</method>
+		<method name="get_interface_versions">
+			<return type="Dictionary" />
+			<description>
+				Returns the exported version of each portal interface this extension uses, keyed by the interface name ([code]org.freedesktop.portal.GameMode[/code] and the rest). A missing interface is [code]-1[/code].
+				Versions are cached for as long as the same portal instance owns the bus name. The cache is dropped when the portal restarts. A missing interface is not reported on [signal portal_error].
+			</description>
+		</method>
+		<method name="get_unavailable_reason" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns why the session bus could not be reached, or an empty string when [method is_available] is [code]true[/code]. The message is GLib's, a timeout, or that no session bus address is available.
+			</description>
+		</method>
+		<method name="inhibit">
+			<return type="String" />
+			<param index="0" name="flags" type="int" />
+			<param index="1" name="reason" type="String" />
+			<param index="2" name="parent_window" type="String" />
+			<description>
+				Starts [code]org.freedesktop.portal.Inhibit.Inhibit[/code] and returns the request handle, or an empty string when the call could not be started.
+				[param flags] must be a mask of the four documented bits ([code]1[/code] logout, [code]2[/code] user switch, [code]4[/code] suspend, [code]8[/code] idle). A mask of [code]0[/code], a negative value, or any other bit is rejected locally, emits [signal portal_error], and never reaches the bus.
+				[param reason] is shown by the desktop. [param parent_window] is the portal window identifier ([code]x11:[/code] or [code]wayland:[/code]), or empty for none.
+				The request shows no UI, so it is given up on after 10 seconds without a Response: [signal request_completed] then reports [code]2[/code] ([code]OTHER[/code]).
+			</description>
+		</method>
+		<method name="inhibit_query_end_response">
+			<return type="bool" />
+			<param index="0" name="session_handle" type="String" />
+			<description>
+				Calls [code]org.freedesktop.portal.Inhibit.QueryEndResponse[/code] for [param session_handle] (interface version 3 and later). The call is synchronous and bounded by the 2-second timeout.
+				[param session_handle] must be an object path under [code]/org/freedesktop/portal/desktop/session/[/code]. Returns [code]false[/code] when there is no connection, the handle is refused, or the portal call fails.
+			</description>
+		</method>
+		<method name="is_available" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when the private session-bus connection is open. [code]false[/code] means portal calls cannot be attempted; see [method get_unavailable_reason].
+			</description>
+		</method>
+		<method name="open_uri">
+			<return type="String" />
+			<param index="0" name="uri" type="String" />
+			<param index="1" name="ask" type="bool" />
+			<param index="2" name="parent_window" type="String" />
+			<description>
+				Starts [code]org.freedesktop.portal.OpenURI.OpenURI[/code] and returns the request handle, or an empty string when the call could not be started or the URI was rejected.
+				The scheme must match RFC 3986. [code]file:[/code] is rejected case-insensitively. A rejected URI emits [signal portal_error] and never reaches the bus.
+				Set [param ask] to [code]true[/code] to force the portal's "open with" chooser. The request can show UI even when [param ask] is [code]false[/code], so it has no deadline and waits on the user.
+				[param parent_window] is the portal window identifier, or empty for none.
+			</description>
+		</method>
+		<method name="power_saver_state">
+			<return type="int" />
+			<description>
+				Returns the cached [code]org.freedesktop.portal.PowerProfileMonitor[/code] [code]power-saver-enabled[/code] state: [code]-1[/code] unknown, [code]0[/code] disabled, [code]1[/code] enabled.
+				The value is kept up to date from property-change notifications. A change is also reported on [signal power_saver_changed].
+			</description>
+		</method>
+		<method name="remove_notification">
+			<return type="bool" />
+			<param index="0" name="id" type="String" />
+			<description>
+				Calls [code]org.freedesktop.portal.Notification.RemoveNotification[/code] for [param id]. Returns [code]false[/code] when there is no connection, [param id] is empty, or the portal call fails.
+			</description>
+		</method>
+		<method name="scheme_supported">
+			<return type="int" />
+			<param index="0" name="scheme" type="String" />
+			<description>
+				Asks [code]org.freedesktop.portal.OpenURI.SchemeSupported[/code] whether [param scheme] has a handler. Returns [code]-1[/code] unknown, [code]0[/code] unsupported, [code]1[/code] supported.
+				Returns [code]-1[/code] when there is no connection, [param scheme] is not a valid RFC 3986 scheme, the OpenURI interface is older than version 5, or the portal call fails.
+				Returns [code]0[/code] for [code]file:[/code] regardless of the portal, because this extension will not open one.
+			</description>
+		</method>
+	</methods>
+	<signals>
+		<signal name="game_mode_daemon_presence_changed">
+			<param index="0" name="available" type="bool" />
+			<description>
+				Emitted when [code]com.feralinteractive.GameMode[/code] appears or disappears after startup. [param available] is [code]true[/code] when a process owns that bus name.
+				A sandbox that cannot see the name never emits this, which is the same as a daemon that stays up for the whole session.
+			</description>
+		</signal>
+		<signal name="inhibit_state_changed">
+			<param index="0" name="session_handle" type="String" />
+			<param index="1" name="screensaver_active" type="Variant" />
+			<param index="2" name="session_state" type="int" />
+			<description>
+				Emitted when the portal reports [code]StateChanged[/code] for a monitoring session. [param screensaver_active] is [code]null[/code] when the portal did not say.
+				[param session_state] is the portal's own code ([code]1[/code] running, [code]2[/code] query end, [code]3[/code] ending), or [code]0[/code] when it did not say. Portals older than Inhibit version 3 report the screensaver only.
+			</description>
+		</signal>
+		<signal name="notification_action_invoked">
+			<param index="0" name="id" type="String" />
+			<param index="1" name="action" type="String" />
+			<param index="2" name="parameters" type="Array" />
+			<description>
+				Emitted when the portal reports [code]org.freedesktop.portal.Notification.ActionInvoked[/code]. [param action] is the default action or a button action from the call that posted the notification.
+				[param parameters] holds the D-Bus payload converted to Godot values: byte arrays become [PackedByteArray], and dictionaries keep their keys. This extension never sends a target, so [param parameters] is empty unless the portal attaches one of its own.
+			</description>
+		</signal>
+		<signal name="portal_error">
+			<param index="0" name="context" type="String" />
+			<param index="1" name="message" type="String" />
+			<description>
+				Emitted when a portal call fails or is rejected locally. [param context] names the D-Bus member, for example [code]OpenURI.OpenURI[/code]. [param message] is the portal's or the local rejection text.
+			</description>
+		</signal>
+		<signal name="portal_presence_changed">
+			<param index="0" name="available" type="bool" />
+			<description>
+				Emitted when [code]org.freedesktop.portal.Desktop[/code] appears or disappears after startup. [param available] is [code]true[/code] when a process owns the portal bus name.
+				This is emitted before unanswered requests, and inhibitions that had already succeeded, are completed with [code]OTHER[/code].
+			</description>
+		</signal>
+		<signal name="power_saver_changed">
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				Emitted when the portal reports a change to [code]power-saver-enabled[/code], including after a re-read caused by an invalidated property.
+			</description>
+		</signal>
+		<signal name="request_completed">
+			<param index="0" name="handle" type="String" />
+			<param index="1" name="response" type="int" />
+			<param index="2" name="results" type="Dictionary" />
+			<description>
+				Emitted when a request started by [method inhibit], [method create_inhibit_monitor] or [method open_uri] finishes. [param handle] is the string those methods returned, even if the portal answered on a different object path.
+				[param response] is the portal's code: [code]0[/code] success, [code]1[/code] cancelled, [code]2[/code] other. A request that fails locally, times out, misses its deadline, or is ended by a portal restart is completed with [code]2[/code].
+				[param results] is the portal's result dictionary converted to Godot values. A successful [method create_inhibit_monitor] carries [code]session_handle[/code].
+			</description>
+		</signal>
+		<signal name="session_closed">
+			<param index="0" name="session_handle" type="String" />
+			<description>
+				Emitted when the portal closes a monitoring session on its own ([code]org.freedesktop.portal.Session.Closed[/code]).
+			</description>
+		</signal>
+	</signals>
+</class>

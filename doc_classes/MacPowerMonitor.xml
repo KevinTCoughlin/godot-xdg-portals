@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MacPowerMonitor" inherits="RefCounted" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		macOS GDExtension reader for Low Power Mode.
+	</brief_description>
+	<description>
+		Reads [code]-[NSProcessInfo isLowPowerModeEnabled][/code] and reports changes from [code]NSProcessInfoPowerStateDidChangeNotification[/code]. Game code should use the [code]DesktopServices[/code] autoload; this class is the backend the macOS adapter calls.
+		This is the one capability of the five with a genuine macOS equivalent. The other four stay unavailable.
+		The observer starts when the object is constructed, so a caller that only connects [signal power_saver_changed] still hears about changes. The signal is delivered on the main thread.
+		Unlike the portal, the value is always knowable: [method power_saver_state] never returns [code]-1[/code]. The tri-state is kept so the adapter matches the backend contract.
+		The class is registered only on macOS. On other platforms [code]ClassDB[/code] does not have it.
+	</description>
+	<tutorials>
+		<link title="API reference">https://github.com/KevinTCoughlin/godot-xdg-portals/blob/main/docs/api.md</link>
+		<link title="Roadmap">https://github.com/KevinTCoughlin/godot-xdg-portals/blob/main/docs/roadmap.md</link>
+	</tutorials>
+	<methods>
+		<method name="power_saver_state">
+			<return type="int" />
+			<description>
+				Returns Low Power Mode as [code]0[/code] disabled or [code]1[/code] enabled. The backend contract's unknown value [code]-1[/code] is never returned here, because [code]isLowPowerModeEnabled[/code] cannot fail.
+			</description>
+		</method>
+	</methods>
+	<signals>
+		<signal name="power_saver_changed">
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				Emitted when macOS reports that Low Power Mode turned on or off. [param enabled] is the new state.
+			</description>
+		</signal>
+	</signals>
+</class>

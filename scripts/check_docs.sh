@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Kevin Coughlin
+#
+# SPDX-License-Identifier: MIT
+#
+# Checks that doc_classes/*.xml matches the GDExtension API Godot 4.8 dumps
+# and that every class, method, signal, property, constant and enum has a
+# description. Linux regenerates XdgPortalNative; MacPowerMonitor is only
+# registered on macOS, so that file is checked for descriptions and for the
+# members declared in src/mac_power_monitor.mm.
+#
+# Needs a built editor library and Godot 4.8 on PATH (or $GODOT).
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+GODOT="${GODOT:-godot}"
+DOC_DIR="$REPO_ROOT/doc_classes"
+
+if ! command -v "$GODOT" >/dev/null 2>&1 && [[ ! -x "$GODOT" ]]; then
+	echo "Godot not found. Set GODOT or put godot on PATH." >&2
+	exit 2
+fi
+
+version="$("$GODOT" --headless --version 2>/dev/null | head -1 || true)"
+if [[ "$version" != *"4.8"* ]]; then
+	echo "Class docs are generated with Godot 4.8; this binary reports: ${version:-unknown}" >&2
+	exit 2
+fi
+
+library=""
+case "$(uname -s)" in
+	Linux)
+		case "$(uname -m)" in
+			aarch64 | arm64) library="addons/xdg_portals/bin/libxdg_portals.linux.editor.arm64.so" ;;
+			*) library="addons/xdg_portals/bin/libxdg_portals.linux.editor.x86_64.so" ;;
+		esac
+		;;
+	Darwin)
+		library="addons/xdg_portals/bin/libxdg_portals.macos.editor.dylib"
+		;;
+	*)
+		echo "No native editor library on $(uname -s); nothing to dump." >&2
+		exit 2
+		;;
+esac
+if [[ ! -f "$library" ]]; then
+	echo "Missing $library; run ./scripts/build.sh --target editor first." >&2
+	exit 2
+fi
+
+if [[ ! -d "$DOC_DIR" ]]; then
+	echo "Missing $DOC_DIR." >&2
+	exit 1
+fi
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+
+# --doctool writes into <path>/doc_classes. An empty directory makes Godot
+# dump the current ClassDB surface instead of merging with the committed XML.
+mkdir -p "$workdir/doc_classes"
+# Import once so the editor knows the project; --editor is required for
+# --gdextension-docs to load the extension and dump its classes.
+"$GODOT" --headless --path "$REPO_ROOT" --import --quit >/dev/null
+"$GODOT" --headless --editor --path "$REPO_ROOT" --doctool "$workdir" --gdextension-docs --quit >/dev/null
+
+python3 - "$DOC_DIR" "$workdir/doc_classes" "$REPO_ROOT" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+committed_dir = Path(sys.argv[1])
+generated_dir = Path(sys.argv[2])
+repo = Path(sys.argv[3])
+
+DOC_TAGS = (
+    "brief_description",
+    "description",
+)
+
+
+def text_of(el):
+    if el is None or el.text is None:
+        return ""
+    return " ".join(el.text.split())
+
+
+def member_key(el):
+    name = el.get("name", "")
+    params = []
+    for param in el.findall("param"):
+        params.append(
+            (
+                param.get("index", ""),
+                param.get("name", ""),
+                param.get("type", ""),
+                param.get("default"),
+            )
+        )
+    ret = el.find("return")
+    ret_type = ret.get("type") if ret is not None else None
+    return (
+        el.tag,
+        name,
+        el.get("qualifiers"),
+        ret_type,
+        tuple(params),
+        el.get("enum"),
+        el.get("bitfield"),
+        el.get("value"),
+    )
+
+
+def class_surface(path):
+    tree = ET.parse(path)
+    root = tree.getroot()
+    members = []
+    for section in ("methods", "members", "signals", "constants", "theme_items"):
+        node = root.find(section)
+        if node is None:
+            continue
+        for child in list(node):
+            members.append(member_key(child))
+    return {
+        "name": root.get("name"),
+        "inherits": root.get("inherits"),
+        "members": members,
+        "root": root,
+    }
+
+
+def empty_docs(path):
+    tree = ET.parse(path)
+    root = tree.getroot()
+    missing = []
+    class_name = root.get("name", path.name)
+    for tag in DOC_TAGS:
+        if not text_of(root.find(tag)):
+            missing.append(f"{class_name}: empty <{tag}>")
+    for section, child_tag in (
+        ("methods", "method"),
+        ("members", "member"),
+        ("signals", "signal"),
+        ("constants", "constant"),
+    ):
+        node = root.find(section)
+        if node is None:
+            continue
+        for child in node.findall(child_tag):
+            if not text_of(child.find("description")):
+                missing.append(f"{class_name}.{child.get('name')}: empty <description>")
+    return missing
+
+
+errors = []
+
+generated = sorted(generated_dir.glob("*.xml"))
+if not generated:
+    errors.append(f"doctool wrote no XML under {generated_dir}")
+
+generated_names = {p.stem for p in generated}
+committed_names = {p.stem for p in committed_dir.glob("*.xml")}
+
+for path in generated:
+    committed = committed_dir / path.name
+    if not committed.is_file():
+        errors.append(f"{path.name} was generated by doctool but is missing from doc_classes/")
+        continue
+    gen = class_surface(path)
+    have = class_surface(committed)
+    if gen["name"] != have["name"] or gen["inherits"] != have["inherits"]:
+        errors.append(
+            f"{path.name}: class header changed "
+            f"(generated {gen['name']} inherits {gen['inherits']}, "
+            f"committed {have['name']} inherits {have['inherits']})"
+        )
+    if gen["members"] != have["members"]:
+        errors.append(
+            f"{path.name} is out of date with the GDExtension API. "
+            "Regenerate with: godot --headless --editor --path . --doctool . --gdextension-docs"
+        )
+        gen_set = set(gen["members"])
+        have_set = set(have["members"])
+        for item in sorted(gen_set - have_set):
+            errors.append(f"  missing in doc_classes: {item[0]} {item[1]}")
+        for item in sorted(have_set - gen_set):
+            errors.append(f"  extra in doc_classes: {item[0]} {item[1]}")
+
+# Classes that exist only on another platform are not dumped here.
+platform_only = {"MacPowerMonitor"} if sys.platform.startswith("linux") else set()
+if sys.platform == "darwin":
+    platform_only = {"XdgPortalNative"}
+
+for name in sorted(committed_names - generated_names - platform_only):
+    errors.append(f"doc_classes/{name}.xml is not produced by doctool on this platform")
+
+for path in sorted(committed_dir.glob("*.xml")):
+    errors.extend(empty_docs(path))
+
+mac = committed_dir / "MacPowerMonitor.xml"
+if mac.is_file():
+    surface = class_surface(mac)
+    names = {(m[0], m[1]) for m in surface["members"]}
+    expected = {("method", "power_saver_state"), ("signal", "power_saver_changed")}
+    if names != expected:
+        errors.append(
+            "MacPowerMonitor.xml members do not match src/mac_power_monitor.mm "
+            f"(have {sorted(names)}, expected {sorted(expected)})"
+        )
+elif sys.platform == "darwin" or "MacPowerMonitor" in generated_names:
+    errors.append("doc_classes/MacPowerMonitor.xml is missing")
+
+# Bindings in the Linux class must match the committed XML even when this
+# script is later run on macOS, where doctool dumps MacPowerMonitor instead.
+native = committed_dir / "XdgPortalNative.xml"
+bind_src = repo / "src" / "xdg_portal_native.cpp"
+if native.is_file() and bind_src.is_file():
+    text = bind_src.read_text(encoding="utf-8")
+    surface = class_surface(native)
+    documented_methods = {m[1] for m in surface["members"] if m[0] == "method"}
+    documented_signals = {m[1] for m in surface["members"] if m[0] == "signal"}
+    import re
+
+    bound_methods = set(re.findall(r'D_METHOD\("([^"]+)"', text))
+    bound_signals = set(re.findall(r'ADD_SIGNAL\(MethodInfo\("([^"]+)"', text))
+    if documented_methods != bound_methods:
+        errors.append(
+            "XdgPortalNative.xml methods do not match _bind_methods: "
+            f"missing {sorted(bound_methods - documented_methods)}, "
+            f"extra {sorted(documented_methods - bound_methods)}"
+        )
+    if documented_signals != bound_signals:
+        errors.append(
+            "XdgPortalNative.xml signals do not match _bind_methods: "
+            f"missing {sorted(bound_signals - documented_signals)}, "
+            f"extra {sorted(documented_signals - bound_signals)}"
+        )
+
+if errors:
+    print("Class reference check failed:", file=sys.stderr)
+    for error in errors:
+        print(f"  {error}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"Class reference is current: {', '.join(sorted(committed_names))}")
+PY
