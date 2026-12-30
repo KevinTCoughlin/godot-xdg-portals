@@ -57,10 +57,19 @@ EOF
 CLEAN=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		-t|--target) TARGET="$2"; shift 2 ;;
-		-j|--jobs) JOBS="$2"; shift 2 ;;
-		--godot-cpp) GODOT_CPP_PATH="$2"; shift 2 ;;
-		--build-dir) BUILD_DIR="$2"; shift 2 ;;
+		-t|--target|-j|--jobs|--godot-cpp|--build-dir)
+			if [[ $# -lt 2 || "$2" == --* || "$2" == -h ]]; then
+				printf '%s requires a value.\n' "$1" >&2
+				exit 2
+			fi
+			case "$1" in
+				-t|--target) TARGET="$2" ;;
+				-j|--jobs) JOBS="$2" ;;
+				--godot-cpp) GODOT_CPP_PATH="$2" ;;
+				--build-dir) BUILD_DIR="$2" ;;
+			esac
+			shift 2
+			;;
 		--clean) CLEAN=1; shift ;;
 		--werror) WERROR=1; shift ;;
 		--sanitize) SANITIZE=1; shift ;;
