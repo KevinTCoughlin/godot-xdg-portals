@@ -20,6 +20,8 @@
 # (scripts/build.sh --target editor) and Godot 4.4 or newer.
 
 set -euo pipefail
+# Ignore an inherited CDPATH when resolving the repository root.
+unset CDPATH
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DESCRIPTOR="$REPO_ROOT/addons/xdg_portals/xdg_portals.gdextension"

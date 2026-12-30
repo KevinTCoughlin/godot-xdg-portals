@@ -9,6 +9,8 @@
 # desktop and on a CI runner with no session bus and no display.
 
 set -euo pipefail
+# Ignore an inherited CDPATH when resolving the repository root.
+unset CDPATH
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
