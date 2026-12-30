@@ -33,7 +33,9 @@ set -euo pipefail
 unset CDPATH
 # Ignore Info-ZIP defaults from the caller when inspecting written archives.
 unset UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Keep trailing newlines in the checkout path through command substitution.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && printf '%s/' "$PWD")"
+REPO_ROOT="${REPO_ROOT%/}"
 export TZ=UTC
 
 usage() {
@@ -265,8 +267,8 @@ self_test() {
 	work="$(mktemp -d)"
 	_CLEANUP_TMPDIR="$work"
 	trap 'rm -rf "${_CLEANUP_TMPDIR:-}"' EXIT
-	# An inherited CDPATH must not redirect a relative --output argument.
-	fixture="${work}/fixture"
+	# Exercise packaging from a checkout whose directory name ends in a newline.
+	fixture="${work}/fixture"$'\n'
 	addon="${fixture}/addons/xdg_portals"
 	mkdir -p "${fixture}/scripts" "${addon}/bin" "${work}/elsewhere/dist"
 	cp "${BASH_SOURCE[0]}" "${fixture}/scripts/package_addon.sh"
@@ -278,6 +280,7 @@ self_test() {
 	while IFS= read -r library; do
 		touch "${fixture}/${library#res://}"
 	done < <(gdextension_libraries)
+	# An inherited CDPATH must not redirect a relative --output argument.
 	if ! (
 		cd "$fixture" &&
 			CDPATH="${work}/elsewhere" SOURCE_DATE_EPOCH=1700000000 \
