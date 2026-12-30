@@ -289,9 +289,10 @@ func set_backend(backend: DesktopServicesBackend) -> void:
 	_restore_on_enter = false
 	_connect_backend(_backend)
 	_read_capabilities()
+	var portal_gen := _portal_presence_gen
 	if monitor_was_active:
 		_session_monitor.announce_dropped()
-	if _backend == backend:
+	if _backend == backend and _portal_presence_gen == portal_gen:
 		capabilities_changed.emit()
 
 

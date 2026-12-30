@@ -248,6 +248,37 @@ func test_reentrant_portal_restart_skips_stale_presence_callbacks() -> void:
 	)
 
 
+func test_set_backend_skips_stale_capabilities_changed_after_presence_change() -> void:
+	var session := "/org/freedesktop/portal/desktop/session/mock/session_1"
+	assert_true(portal.start_session_monitor())
+	mock.complete_request(
+		"%s1" % mock.next_handle_prefix, Facade.Response.SUCCESS, {"session_handle": session}
+	)
+	var replacement := DesktopServicesMockBackend.new()
+	var caps := capture(portal, "capabilities_changed")
+	var nested := [false]
+	portal.session_monitor_changed.connect(
+		func(active: bool) -> void:
+			if not active and not nested[0]:
+				nested[0] = true
+				replacement.emit_portal_presence(false),
+		CONNECT_ONE_SHOT
+	)
+
+	portal.set_backend(replacement)
+
+	assert_true(nested[0], "precondition: presence loss ran during monitor drop")
+	assert_eq(
+		caps.size(),
+		1,
+		"set_backend must not emit a duplicate stale capabilities_changed after presence loss"
+	)
+	assert_false(
+		portal.has_capability(Facade.Capability.OPEN_URI),
+		"capabilities stay cleared after replacement portal loss"
+	)
+
+
 func test_refresh_capabilities_during_portal_gap_does_not_probe_or_restore_capabilities() -> void:
 	var counting := _ProbeCountingMock.new()
 	portal.set_backend(counting)
