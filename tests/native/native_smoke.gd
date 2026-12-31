@@ -327,8 +327,14 @@ func _check_close_before_grant() -> void:
 	_expect(held == 0, "the late grant is released, the fixture holds %d" % held)
 	# Closing twice is a no-op: false, with no bus call and no error.
 	_expect(not _portal.close_request(handle), "a released handle cannot be closed again")
-	await process_frame
-	_expect(errors.is_empty(), "and neither close raises portal_error, got %s" % [errors])
+	# Answered while the main thread is busy: the answer is already queued when
+	# the close is accepted, and must not be reported after it.
+	handle = _portal.inhibit(_portal.InhibitFlags.IDLE, "busy frame")
+	OS.delay_msec(500)
+	_expect(_portal.close_request(handle), "closing an answered inhibit is accepted")
+	await create_timer(0.2).timeout
+	_expect(completions.is_empty(), "its queued answer is dropped, got %s" % [completions])
+	_expect(errors.is_empty(), "and no close raises portal_error, got %s" % [errors])
 	_portal.request_completed.disconnect(record)
 	_portal.portal_error.disconnect(record_error)
 
