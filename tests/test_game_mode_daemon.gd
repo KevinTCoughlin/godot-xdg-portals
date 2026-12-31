@@ -814,3 +814,110 @@ func test_failed_release_while_daemon_signal_is_pending_keeps_hold() -> void:
 		"an UNKNOWN retry before the daemon signal must keep the unanswered pid"
 	)
 	assert_eq(mock.calls_to("game_mode_unregister").size(), 1)
+
+
+func test_retake_does_not_resurrect_hold_released_during_restart() -> void:
+	# Case 1: daemon restarts while RegisterGame runs, and the caller re-acquires
+	# then explicitly releases the pid before the outer call returns -1.
+	var restarting := _PresenceChangingRegisterMock.new()
+	portal.set_backend(restarting)
+	assert_true(portal.request_game_mode(5454))
+	restarting.emit_game_mode_daemon_presence(false)
+	restarting.clear_calls()
+
+	var triggered := [false]
+	var errors := capture(portal, "portal_error")
+	restarting.next_game_mode_result = -1
+	restarting.on_register = func(pid: int) -> void:
+		if pid == 5454 and not triggered[0]:
+			triggered[0] = true
+			restarting.emit_game_mode_daemon_presence(false)
+			restarting.emit_game_mode_daemon_presence(true)
+			restarting.next_game_mode_result = 0
+			assert_true(portal.request_game_mode(pid))
+			assert_true(portal.release_game_mode(pid))
+			restarting.next_game_mode_result = -1
+
+	restarting.emit_game_mode_daemon_presence(true)
+
+	assert_true(triggered[0], "precondition: daemon restarted and pid was released mid-retake")
+	assert_eq(
+		restarting.calls_to("game_mode_register").size(),
+		2,
+		"outer retake must not re-register a hold released after a daemon restart"
+	)
+	assert_eq(errors.size(), 0, "outer retake must not emit a failure error for a released hold")
+	restarting.next_game_mode_result = 0
+	restarting.clear_calls()
+	assert_false(
+		portal.release_game_mode(5454),
+		"a hold released after a daemon restart must not be resurrected by the outer retake"
+	)
+	assert_eq(restarting.calls_to("game_mode_unregister").size(), 0)
+	restarting.emit_game_mode_daemon_presence(false)
+	restarting.emit_game_mode_daemon_presence(true)
+	assert_eq(
+		restarting.calls_to("game_mode_register").size(),
+		0,
+		"a released hold must not be re-registered on a subsequent daemon restart"
+	)
+
+	# Case 2: same window with a portal restart instead of a daemon restart.
+	var portal_restart := _PresenceChangingRegisterMock.new()
+	portal.set_backend(portal_restart)
+	assert_true(portal.request_game_mode(5555))
+	portal_restart.emit_game_mode_daemon_presence(false)
+	portal_restart.clear_calls()
+
+	triggered[0] = false
+	errors.clear()
+	portal_restart.next_game_mode_result = -1
+	portal_restart.on_register = func(pid: int) -> void:
+		if pid == 5555 and not triggered[0]:
+			triggered[0] = true
+			portal_restart.emit_portal_presence(false)
+			portal_restart.emit_portal_presence(true)
+			portal_restart.next_game_mode_result = 0
+			assert_true(portal.request_game_mode(pid))
+			assert_true(portal.release_game_mode(pid))
+			portal_restart.next_game_mode_result = -1
+
+	portal_restart.emit_game_mode_daemon_presence(true)
+
+	assert_true(triggered[0], "precondition: portal restarted and pid was released mid-retake")
+	assert_eq(
+		portal_restart.calls_to("game_mode_register").size(),
+		2,
+		"outer retake must not re-register a hold released after a portal restart"
+	)
+	assert_eq(errors.size(), 0, "outer retake must not emit a failure error for a released hold")
+	portal_restart.next_game_mode_result = 0
+	portal_restart.clear_calls()
+	assert_false(
+		portal.release_game_mode(5555),
+		"a hold released after a portal restart must not be resurrected by the outer retake"
+	)
+	assert_eq(portal_restart.calls_to("game_mode_unregister").size(), 0)
+
+	# Case 3: releasing during a non-restarting failed retake skips the stale error.
+	var plain := _PresenceChangingRegisterMock.new()
+	portal.set_backend(plain)
+	assert_true(portal.request_game_mode(5656))
+	plain.emit_game_mode_daemon_presence(false)
+	plain.clear_calls()
+	errors.clear()
+	plain.next_game_mode_result = -1
+	plain.on_register = func(pid: int) -> void:
+		plain.on_register = Callable()
+		plain.next_game_mode_result = 0
+		assert_true(portal.request_game_mode(pid))
+		assert_true(portal.release_game_mode(pid))
+		plain.next_game_mode_result = -1
+
+	plain.emit_game_mode_daemon_presence(true)
+
+	assert_eq(
+		errors.size(),
+		0,
+		"a hold explicitly released during retake must not emit a retake failure error"
+	)

@@ -175,28 +175,20 @@ const _PRIORITY_NAMES: PackedStringArray = ["low", "normal", "high", "urgent"]
 var _backend: DesktopServicesBackend = null
 var _capabilities: Dictionary = {}
 var _interface_versions: Dictionary = {}
-## Pids registered by [method request_game_mode] and not yet released, so
-## leaving the tree or swapping backends can release them.
+## Pids registered by [method request_game_mode] and not yet released.
 var _game_mode_pids: Dictionary = {}
-## Pids held by [method request_game_mode] whose registration [code]gamemoded[/code]
-## dropped when it went away. They are registered again when a daemon is back
-## and the portal can be reached, unless they are released first.
+## Lost [code]gamemoded[/code] holds to retake once daemon and portal are ready.
 var _game_mode_lost_pids: Dictionary = {}
-## Pids whose [code]RegisterGame[/code] got no answer in time. The portal may
-## have registered them anyway, for instance once gamemoded had started, so
-## [method release_game_mode] still unregisters them.
+## Unanswered [code]RegisterGame[/code] pids (still unregistered on release).
 var _game_mode_unanswered_pids: Dictionary = {}
-## False after the backend reports [code]gamemoded[/code] gone, until it reports
-## a new instance. Lost holds wait for that instance: registering them earlier
-## would fail, or start a daemon the user stopped. Backends that never emit
-## [signal DesktopServicesBackend.game_mode_daemon_presence_changed] leave this true.
+## False while [code]gamemoded[/code] is reported gone.
 var _game_mode_daemon_present: bool = true
 var _game_mode_daemon_gen: int = 0
-## Set when [method _exit_tree] drops the backend. [method _ready] runs only
-## once, so a later [method _enter_tree] (plugin reload, reparent) selects again.
+var _game_mode_release_seq: int = 0
+var _game_mode_last_release: Dictionary = {}
+## Re-selects a backend on [method _enter_tree] after [method _exit_tree] dropped it.
 var _restore_on_enter: bool = false
-## True while [method _exit_tree] is announcing teardown, so signal handlers
-## cannot lazily instantiate a fresh default backend during exit.
+## True during [method _exit_tree] teardown so handlers do not recreate a backend.
 var _exiting_tree: bool = false
 ## False while the portal bus name is unowned; capabilities stay empty so calls fail locally.
 var _portal_name_owned: bool = true
@@ -446,6 +438,8 @@ func request_game_mode(pid: int = 0) -> bool:
 func release_game_mode(pid: int = 0) -> bool:
 	var resolved: int = _resolve_pid(pid)
 	if _game_mode_lost_pids.erase(resolved):
+		_game_mode_release_seq += 1
+		_game_mode_last_release[resolved] = _game_mode_release_seq
 		return true
 	if not has_capability(Capability.GAME_MODE):
 		return false
@@ -461,6 +455,8 @@ func release_game_mode(pid: int = 0) -> bool:
 		if same and not held:
 			(_game_mode_unanswered_pids if was_unanswered else _game_mode_pids)[resolved] = true
 		return false
+	_game_mode_release_seq += 1
+	_game_mode_last_release[resolved] = _game_mode_release_seq
 	return true
 
 
@@ -765,22 +761,26 @@ func _retake_lost_game_mode() -> void:
 			return
 		if not _portal_name_owned or not has_capability(Capability.GAME_MODE):
 			return
+		var released_at: int = _game_mode_last_release.get(pid, 0)
 		if not _game_mode_lost_pids.has(pid) or request_game_mode(pid):
 			continue
 		if _backend != backend:
 			return
+		var released := int(_game_mode_last_release.get(pid, 0)) != released_at
 		var changed := _game_mode_daemon_gen != daemon_gen or _portal_presence_gen != portal_gen
 		var ready := _game_mode_daemon_present and _portal_name_owned
 		if changed or not ready or not has_capability(Capability.GAME_MODE):
-			if not _game_mode_unanswered_pids.has(pid) and not _game_mode_pids.has(pid):
+			var tracked := _game_mode_unanswered_pids.has(pid) or _game_mode_pids.has(pid)
+			if not released and not tracked:
 				_game_mode_lost_pids[pid] = true
 				if changed and ready and has_capability(Capability.GAME_MODE):
 					_retake_lost_game_mode()
 			return
-		portal_error.emit(
-			"GameMode.RegisterGame",
-			"Could not register pid %d with GameMode again after gamemoded restarted." % pid
-		)
+		if not released:
+			portal_error.emit(
+				"GameMode.RegisterGame",
+				"Could not register pid %d with GameMode again after gamemoded restarted." % pid
+			)
 
 
 func _can_monitor_session() -> bool:
