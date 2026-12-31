@@ -46,6 +46,9 @@ mkdir -p "$fixture/bin" "$fixture/project/scripts" "$fixture/project/addons/xdg_
 cp "$REPO_ROOT/scripts/build.sh" "$fixture/project/scripts/"
 cat >"$fixture/bin/cmake" <<'SH'
 #!/usr/bin/env bash
+if [[ -n "${CMAKE_CALLED:-}" ]]; then
+	touch "$CMAKE_CALLED"
+fi
 if [[ "$1" == -S && "$2" != "$(pwd)" ]]; then
 	printf 'Expected CMake source directory %q, got %q\n' "$(pwd)" "$2" >&2
 	exit 1
@@ -54,7 +57,23 @@ SH
 chmod +x "$fixture/bin/cmake"
 (
 	cd "$fixture/project"
-	CDPATH=. PATH="$fixture/bin:$PATH" bash scripts/build.sh >/dev/null
+	CDPATH=. PATH="$fixture/bin:$PATH" bash scripts/build.sh --jobs 2 >/dev/null
+)
+
+# Invalid job counts must be rejected before cleaning or configuring a build.
+mkdir -p "$fixture/build"
+touch "$fixture/build/keep"
+(
+	cd "$fixture/project"
+	for jobs in 0 00 -1 1.5 many; do
+		CMAKE_CALLED="$fixture/cmake-called" PATH="$fixture/bin:$PATH" \
+			expect_exit_2 '--jobs must be a positive integer.' \
+			bash scripts/build.sh --jobs "$jobs" --clean --build-dir "$fixture/build"
+		if [[ ! -f "$fixture/build/keep" || -e "$fixture/cmake-called" ]]; then
+			echo "build.sh cleaned or configured a build with an invalid job count." >&2
+			exit 1
+		fi
+	done
 )
 
 # All other scripts that resolve REPO_ROOT via cd must also ignore CDPATH.

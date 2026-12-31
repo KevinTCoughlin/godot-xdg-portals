@@ -31,7 +31,7 @@ Usage: scripts/build.sh [options]
 Options:
   -t, --target TARGET   godot-cpp target: template_release (default),
                         template_debug or editor.
-  -j, --jobs N          Parallel compile jobs (default: nproc).
+  -j, --jobs N          Positive number of parallel compile jobs (default: nproc).
       --godot-cpp PATH  Use a local godot-cpp checkout instead of fetching the
                         pinned tag.
       --build-dir PATH  Build directory (default: build-<target>).
@@ -65,7 +65,13 @@ while [[ $# -gt 0 ]]; do
 			fi
 			case "$1" in
 				-t|--target) TARGET="$2" ;;
-				-j|--jobs) JOBS="$2" ;;
+				-j|--jobs)
+					if [[ ! "$2" =~ ^0*[1-9][0-9]*$ ]]; then
+						echo "--jobs must be a positive integer." >&2
+						exit 2
+					fi
+					JOBS="$2"
+					;;
 				--godot-cpp) GODOT_CPP_PATH="$2" ;;
 				--build-dir) BUILD_DIR="$2" ;;
 			esac
