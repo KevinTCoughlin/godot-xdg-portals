@@ -291,4 +291,39 @@ for pair in UNZIP=-Z UNZIPOPT=-l; do
 	fi
 done
 
+# A job that fails before libFuzzer prints a progress line must still be
+# reported, and must not stop the remaining targets.
+mkdir -p "$fixture/fuzz/bin" "$fixture/fuzz/project/scripts"
+cp "$REPO_ROOT/scripts/run_fuzz.sh" "$fixture/fuzz/project/scripts/"
+cat >"$fixture/fuzz/bin/cxx" <<'SH'
+#!/usr/bin/env bash
+while [[ "$1" != -o ]]; do shift; done
+cat >"$2" <<'TARGET'
+#!/usr/bin/env bash
+for arg in "$@"; do
+	[[ "$arg" == -artifact_prefix=* ]] && touch "${arg#*=}crash-fixture"
+done
+echo "==1== ERROR: fixture failure" >fuzz-0.log
+exit 1
+TARGET
+chmod +x "$2"
+SH
+cat >"$fixture/fuzz/bin/cc" <<'SH'
+#!/usr/bin/env bash
+while [[ "$1" != -o ]]; do shift; done
+printf '#!/bin/sh\n' >"$2"
+chmod +x "$2"
+SH
+printf '#!/bin/sh\n' >"$fixture/fuzz/bin/pkg-config"
+chmod +x "$fixture/fuzz/bin/cxx" "$fixture/fuzz/bin/cc" "$fixture/fuzz/bin/pkg-config"
+status=0
+fuzz_out="$(CC="$fixture/fuzz/bin/cc" CXX="$fixture/fuzz/bin/cxx" PATH="$fixture/fuzz/bin:$PATH" \
+	bash "$fixture/fuzz/project/scripts/run_fuzz.sh" --time 1 2>&1)" || status=$?
+for target in fuzz_gvariant fuzz_dbus_message; do
+	if [[ "$status" -ne 1 || "$fuzz_out" != *"$target: findings in"* ]]; then
+		printf 'run_fuzz.sh did not report the failure of %s (exit %s): %s\n' "$target" "$status" "$fuzz_out" >&2
+		exit 1
+	fi
+done
+
 echo "script arg validation ok"

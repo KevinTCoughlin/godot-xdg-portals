@@ -10,6 +10,9 @@ Before 1.0 the public API may change in a minor release.
 
 ### Fixed
 
+- **`scripts/run_fuzz.sh` reports a job that fails early.** A job log with no
+  progress line ended the script at once: the findings message was not printed
+  and the remaining targets were not fuzzed.
 - **A power-saver re-read no longer overwrites a newer change signal.** After
   a slow portal startup the first read times out and the client asks again.
   That reply was applied even when a `PropertiesChanged` had already reported
