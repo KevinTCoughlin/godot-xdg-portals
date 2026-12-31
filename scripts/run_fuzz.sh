@@ -103,7 +103,8 @@ for target in "${TARGETS[@]}"; do
 			"$BUILD_DIR/corpus/$target"
 	) > "$BUILD_DIR/$target.log" 2>&1 || status=1
 	for log in "$BUILD_DIR/$target-run"/fuzz-*.log; do
-		grep -h "^#[0-9]*.*\(pulse\|DONE\)" "$log" | tail -n 1
+		# A job that failed early has no progress line; that must not end the run.
+		grep -h "^#[0-9]*.*\(pulse\|DONE\)" "$log" | tail -n 1 || true
 	done
 	if compgen -G "$BUILD_DIR/$target-crash-*" >/dev/null || compgen -G "$BUILD_DIR/$target-leak-*" >/dev/null \
 		|| compgen -G "$BUILD_DIR/$target-timeout-*" >/dev/null || compgen -G "$BUILD_DIR/$target-oom-*" >/dev/null; then
