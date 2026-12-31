@@ -26,6 +26,8 @@ const PORTAL_GAME_MODE_REGISTERED := 2
 
 var _native: RefCounted = null
 var _versions: Dictionary = {}
+## Handles closed since the last message-queue flush; see [method close_request].
+var _just_closed: Dictionary = {}
 
 
 ## Returns a ready backend, or [code]null[/code] when the native class is missing
@@ -149,7 +151,18 @@ func get_supported_inhibit_flags() -> int:
 func close_request(handle: String) -> bool:
 	if _native == null:
 		return false
-	return bool(_native.call("close_request", handle))
+	var closed := bool(_native.call("close_request", handle))
+	if closed:
+		# The extension queues each completion for the main thread. One queued
+		# before this close is still on its way, and a closed request reports
+		# nothing. The deferred call runs behind it, so nothing is kept longer.
+		_just_closed[handle] = true
+		_forget_closed.call_deferred(handle)
+	return closed
+
+
+func _forget_closed(handle: String) -> void:
+	_just_closed.erase(handle)
 
 
 func create_inhibit_monitor(parent_window: String) -> String:
@@ -247,7 +260,8 @@ func _on_power_saver_changed(enabled: bool) -> void:
 
 
 func _on_request_completed(handle: String, response: int, results: Dictionary) -> void:
-	request_completed.emit(handle, response, results)
+	if not _just_closed.has(handle):
+		request_completed.emit(handle, response, results)
 
 
 func _on_notification_action_invoked(id: String, action: String, parameters: Array) -> void:

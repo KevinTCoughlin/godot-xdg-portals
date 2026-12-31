@@ -15,6 +15,11 @@ Before 1.0 the public API may change in a minor release.
   That reply was applied even when a `PropertiesChanged` had already reported
   a newer state, so the game kept the old mode. The re-read is dropped when a
   signal won the race, the same way the startup read already was.
+- **A closed request no longer reports an answer that was already queued.**
+  If the portal answered while the main thread was busy, a `close_request()`
+  before the next frame returned `true`, and `request_completed` still fired
+  for that handle afterwards. An inhibit the game had just closed was reported
+  as granted. The queued answer is now dropped, as the API documents.
 
 ### Added
 
